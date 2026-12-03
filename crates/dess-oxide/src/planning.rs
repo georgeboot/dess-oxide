@@ -447,14 +447,15 @@ pub fn money(flows: &[SlotFlows], spot: &BTreeMap<Slot, EurPerKwh>, tariff: &Tar
     money
 }
 
-/// What the plan's slots would cost the grid without the battery: the same
-/// load and PV, with the PV off where exporting it would cost money (if it
-/// can be switched).
-pub fn cost_without_battery(view: &PlanView, pv_switchable: bool) -> f64 {
+/// What the plan's first `slots` would cost the grid without the battery:
+/// the same load and PV, with the PV off where exporting it would cost money
+/// (if it can be switched).
+pub fn cost_without_battery(view: &PlanView, pv_switchable: bool, slots: usize) -> f64 {
     view.plan
         .slots
         .iter()
         .zip(&view.forecasts)
+        .take(slots)
         .map(|(s, f)| {
             let cost = |net_w: f64| {
                 let kw = net_w / 1000.0;

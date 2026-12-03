@@ -156,9 +156,12 @@ Gradient-boosted trees (in plain Rust, after EpexPredictor) on:
 - temperature;
 - time of day and week, holidays and the sun's position;
 - the last two weeks' price level (gas and CO₂);
+- the gas price a day before (EnergyZero's, one per gas day): known when the forecast is made;
 - optionally NED's Dutch wind and solar forecasts.
 
-Trained on the last half year, nightly. On George's history it scores 1.6 ct/kWh on held-out days (1.5 with NED), against 3.4 for the old estimate (the recent median of the same hour). The model's trees aren't stored: after a restart the old estimate is used until it has retrained, a minute or two later.
+Trained on the last half year, nightly. Every fifth day is held out to score it against the old estimate; the model that's used is then fitted on all days, so a rare day is learned even when it fell on a held-out one.
+
+What it can't do is see scarcity coming. On 3 December 2026 (fog, no wind, no sun in NL, Germany and Belgium alike, so no imports) the evening peak was 90 ct/kWh spot. Trained up to the day before, the model forecast 32 ct; with the gas price 35. Trained on two years, which include the windless days of November and December 2024 (55 and 87 ct), still 34. Gas at €88/MWh puts a gas plant near 20 ct/kWh, where that week's other days were; 90 ct is scarcity, set by spare capacity and imports that aren't in the inputs, and a handful of such hours among tens of thousands doesn't move the trees. What protects the plan is that the next day's prices are published around 13:00 the day before: from then on it plans with the real ones (that day it was full by 06:00 and discharged into the peak). The gas price took about 3 % off the error over a year. On George's history it scores 1.6 ct/kWh on held-out days (1.5 with NED), against 3.4 for the old estimate (the recent median of the same hour). The model's trees aren't stored: after a restart the old estimate is used until it has retrained, a minute or two later.
 
 ### 7.8 Accuracy and money
 
@@ -233,6 +236,7 @@ For a window set on the page, the plan treats its slots as islanded: PV forced o
 ### 12.1 The page
 
 Served through ingress only (connections from the Supervisor alone). Server-rendered SVG charts with a small script for hover tooltips (charts over the same hours show the same moment together), legend toggles and a refresh that waits while you're looking. English or Dutch, following HA's language. It shows:
+- cards for now: the battery (and when the plan has it empty or full), what the battery, grid, house and PV do in words, the price with the prices at which charging and discharging pay, what the battery saved this month, today and since the start and is expected to save until the end of the published prices, and the cheapest start;
 - the plan, and control, overrides and the outage window;
 - the last 24 hours against the plan, including prices against their forecasts;
 - money, and the last week replayed;

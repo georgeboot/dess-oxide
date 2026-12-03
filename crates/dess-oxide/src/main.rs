@@ -78,6 +78,10 @@ enum Command {
         /// Days of history to train on.
         #[arg(long, default_value_t = 180)]
         days: i64,
+        /// Also train on all but the last this many days and report how each
+        /// variant forecasts those, hour by hour.
+        #[arg(long, default_value_t = 0)]
+        test_days: i64,
     },
     /// Run the service: record, learn, plan and serve the page. It writes to
     /// the GX device only with `dryrun: false` and the page's switch on.
@@ -132,7 +136,7 @@ async fn main() -> anyhow::Result<()> {
             data_dir,
             rows,
         } => plan(Config::load(&config)?, &data_dir, rows).await,
-        Command::PriceBacktest { days } => price_backtest(days).await,
+        Command::PriceBacktest { days, test_days } => price_backtest(days, test_days).await,
         Command::Run {
             config,
             data_dir,
@@ -253,14 +257,28 @@ async fn plan(config: Config, data_dir: &std::path::Path, rows: usize) -> anyhow
     Ok(())
 }
 
-async fn price_backtest(days: i64) -> anyhow::Result<()> {
+async fn price_backtest(days: i64, test_days: i64) -> anyhow::Result<()> {
     use dess_models::price::{self, PriceHour};
     let client = http_client()?;
     let tz = jiff::tz::TimeZone::get("Europe/Amsterdam")?;
-    let until = Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date();
-    let from = until.checked_sub(jiff::ToSpan::days(days))?;
+    let today = Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date();
+    // Today's prices are published; with a test, include them.
+    let until = if test_days > 0 {
+        today.tomorrow()?
+    } else {
+        today
+    };
+    let from = today.checked_sub(jiff::ToSpan::days(days))?;
     let prices = market::prices(&client, from, until).await?;
-    let weather = market::weather(&client, Some((from, until.yesterday()?))).await?;
+    let gas = market::gas(&client, from.checked_sub(jiff::ToSpan::days(2))?, until).await?;
+    // In half years: a longer archive in one go times out.
+    let mut weather = std::collections::BTreeMap::new();
+    let mut start = from;
+    while start <= until {
+        let end = start.checked_add(jiff::ToSpan::days(180))?.min(until);
+        weather.extend(market::weather(&client, Some((start, end))).await?);
+        start = end.tomorrow()?;
+    }
     let ned = match std::env::var("NED_API_KEY") {
         Ok(key) if !key.is_empty() => Some(market::ned(&client, &key, from, until).await?),
         _ => None,
@@ -271,13 +289,17 @@ async fn price_backtest(days: i64) -> anyhow::Result<()> {
         weather.len(),
         ned.as_ref().map_or(0, std::collections::BTreeMap::len)
     );
-    let hours = |with_ned: bool| -> Vec<PriceHour> {
+    let hours = |with_ned: bool, with_gas: bool| -> Vec<PriceHour> {
         prices
             .iter()
             .filter_map(|(&hour, &p)| {
                 let mut inputs = weather.get(&hour)?.clone();
                 if with_ned {
                     inputs.extend(ned.as_ref()?.get(&hour)?);
+                }
+                if with_gas {
+                    // The gas price a day earlier: known when the forecast is made.
+                    inputs.push(*gas.range(..=hour - 86_400).next_back()?.1);
                 }
                 Some(PriceHour {
                     hour,
@@ -297,9 +319,67 @@ async fn price_backtest(days: i64) -> anyhow::Result<()> {
         ),
         None => println!("{name}: not enough hours"),
     };
-    report("weather", &hours(false));
+    report("weather", &hours(false, false));
+    report("weather + gas", &hours(false, true));
+    if test_days > 0 {
+        let variants = [
+            ("weather", hours(false, false)),
+            ("weather + gas", hours(false, true)),
+        ];
+        forecast_last_days(&variants, test_days, &tz)?;
+    }
     if ned.is_some() {
-        report("weather + NED", &hours(true));
+        report("weather + NED", &hours(true, false));
+        report("weather + NED + gas", &hours(true, true));
+    }
+    Ok(())
+}
+
+/// Trains each variant on all but the last `test_days` days and prints how
+/// it forecasts those, hour by hour.
+fn forecast_last_days(
+    variants: &[(&str, Vec<dess_models::price::PriceHour>)],
+    test_days: i64,
+    tz: &jiff::tz::TimeZone,
+) -> anyhow::Result<()> {
+    use dess_models::price::{self, PriceHour};
+    let cut = Timestamp::now().as_second() - test_days * 86_400;
+    let cut = cut - cut.rem_euclid(86_400);
+    let mut predictions = Vec::new();
+    for (name, all) in variants {
+        let (train, test): (Vec<PriceHour>, Vec<PriceHour>) =
+            all.iter().cloned().partition(|h| h.hour < cut);
+        let Some(fit) = price::fit(&train, tz) else {
+            continue;
+        };
+        let p: Vec<(i64, f64, f64)> = test
+            .iter()
+            .filter_map(|h| {
+                Some((
+                    h.hour,
+                    h.price,
+                    fit.model.predict(h.hour, &h.inputs, h.level, tz)?,
+                ))
+            })
+            .collect();
+        let mae = p.iter().map(|(_, a, f)| (a - f).abs()).sum::<f64>() / p.len().max(1) as f64;
+        println!(
+            "{name}, trained before the last {test_days} days: error on them {:.2} ct/kWh",
+            mae / 10.0
+        );
+        predictions.push(p);
+    }
+    println!("hour (UTC)            actual  weather  +gas   ct/kWh spot");
+    if let [a, b] = predictions.as_slice() {
+        for ((hour, actual, f1), (_, _, f2)) in a.iter().zip(b) {
+            let at = Timestamp::from_second(*hour)?;
+            println!(
+                "{at}  {:6.1}  {:6.1}  {:6.1}",
+                actual / 10.0,
+                f1 / 10.0,
+                f2 / 10.0
+            );
+        }
     }
     Ok(())
 }

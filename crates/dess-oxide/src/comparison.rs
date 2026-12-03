@@ -256,7 +256,7 @@ mod tests {
             .iter()
             .map(|s| 2.0 * s.hours * s.prices.buy.0)
             .sum();
-        let without = crate::planning::cost_without_battery(&view, false);
+        let without = crate::planning::cost_without_battery(&view, false, view.plan.slots.len());
         assert!((without - bought).abs() < 1e-9, "{without} vs {bought}");
     }
 }

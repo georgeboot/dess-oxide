@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.27.0
+
+- **New cards at the top of the page.**
+  - *Accu*: how full, how much is usable, and when the plan has it empty or
+    full.
+  - *Nu*: what the battery, the grid, the house and the PV do right now, in
+    words ("ontlaadt 11,4 kW · 8,4 kW naar het net · huis 3,0 kW").
+  - *Prijs nu*: with the prices below which charging pays and above which
+    discharging does (from the card that explained a kWh's value, which is
+    gone).
+  - *Opgeleverd deze maand*: what the battery saved against having none,
+    today and since the start, and what the plan expects it to save until
+    the end of the published prices (replacing the 48-hour grid cost).
+- **The price model uses the gas price** (EnergyZero's, the day before):
+  about 3 % off its error over a year.
+- **The price model learns from every day.** Every fifth day is still held
+  out to score it, but the model that's used is fitted on all of them. 3
+  December, the windless foggy day with 90 ct/kWh peaks, was a held-out day
+  and would otherwise never have been learned. Such scarcity days can't be
+  forecast from the weather alone: what protects the plan is that it uses
+  the real prices from their publication, the day before around 13:00.
+- `price-backtest` gains `--test-days`, to see how the model trained before
+  the last days forecasts them, hour by hour.
+
 ## 0.26.1
 
 - **Power cuts without a grid meter.** Where the inverters' input is the

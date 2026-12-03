@@ -165,7 +165,7 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT;
     CREATE TABLE market_inputs (
         hour_start INTEGER NOT NULL,
-        source     TEXT NOT NULL, -- 'weather' or 'ned'
+        source     TEXT NOT NULL, -- 'weather', 'ned' or 'gas'
         vals       TEXT NOT NULL, -- JSON array
         PRIMARY KEY (hour_start, source)
     ) STRICT;

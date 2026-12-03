@@ -235,7 +235,7 @@ optional; units are converted.
 **Prices not yet published** (beyond tomorrow, or tomorrow before about
 13:00) are forecast by a model of what drives them: wind and sun in the
 Netherlands and Germany, temperature, the time of day and week, holidays,
-and the recent price level. It learns from the last half year of EPEX NL
+the recent price level and the gas price. It learns from the last half year of EPEX NL
 prices (from EnergyZero) and Open-Meteo's weather forecasts, retrains
 nightly, and is only used while it beats the old estimate (the recent
 median of the same hour) on held-out days. On the page, the plan's shaded

@@ -34,6 +34,8 @@ const DE_POINTS: [(f64, f64); 5] = [
     (48.8, 11.0),
     (51.0, 9.5),
 ];
+/// Energy content of a cubic metre of Groningen-equivalent gas, kWh.
+const GAS_KWH_PER_M3: f64 = 9.769;
 const VARIABLES: &str =
     "wind_speed_80m,temperature_2m,shortwave_radiation,pressure_msl,relative_humidity_2m";
 
@@ -42,6 +44,32 @@ pub async fn prices(
     client: &reqwest::Client,
     from: Date,
     until: Date,
+) -> anyhow::Result<BTreeMap<i64, f64>> {
+    energyzero(client, from, until, Usage::Electricity).await
+}
+
+/// The Dutch gas price over `[from, until)`, €/MWh (of gas), by hour: one
+/// price per gas day, from 06:00. What gas-fired plants pay, which sets the
+/// power price whenever there's little wind and sun.
+pub async fn gas(
+    client: &reqwest::Client,
+    from: Date,
+    until: Date,
+) -> anyhow::Result<BTreeMap<i64, f64>> {
+    energyzero(client, from, until, Usage::Gas).await
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Usage {
+    Electricity,
+    Gas,
+}
+
+async fn energyzero(
+    client: &reqwest::Client,
+    from: Date,
+    until: Date,
+    usage: Usage,
 ) -> anyhow::Result<BTreeMap<i64, f64>> {
     #[derive(Deserialize)]
     struct Response {
@@ -64,7 +92,10 @@ pub async fn prices(
                 ("fromDate", format!("{start}T00:00:00.000Z")),
                 ("tillDate", format!("{}T23:59:59.999Z", end.yesterday()?)),
                 ("interval", "4".to_owned()),
-                ("usageType", "1".to_owned()),
+                (
+                    "usageType",
+                    if usage == Usage::Gas { "3" } else { "1" }.to_owned(),
+                ),
                 ("inclBtw", "false".to_owned()),
             ])
             .send()
@@ -76,7 +107,13 @@ pub async fn prices(
             .context("reading EnergyZero's prices")?;
         for row in response.prices {
             let at: Timestamp = row.reading_date.parse()?;
-            out.insert(at.as_second(), row.price * 1000.0);
+            // €/kWh to €/MWh; gas comes per m³, at 9.77 kWh (Groningen
+            // equivalent) a cubic metre.
+            let per_mwh = match usage {
+                Usage::Electricity => row.price * 1000.0,
+                Usage::Gas => row.price / GAS_KWH_PER_M3 * 1000.0,
+            };
+            out.insert(at.as_second(), per_mwh);
         }
         start = end;
     }
@@ -330,6 +367,12 @@ async fn update(
         .collect();
     tokio::task::block_in_place(|| lock(&shared.store).save_market_inputs("weather", &coming))?;
 
+    // The gas price (one per gas day): what gas-fired plants pay. Without it
+    // the model still works, so a failure here doesn't stop the rest.
+    if let Err(error) = update_gas(shared, client, backfill, today).await {
+        warn!("updating the gas price: {error:#}");
+    }
+
     if let Some(key) = key {
         // The last two days again (their forecasts settle), and the week ahead.
         let have = lock(&shared.store).market_inputs("ned", 0)?;
@@ -354,8 +397,31 @@ async fn update(
     Ok(())
 }
 
-/// The hours to train on or forecast: inputs (weather, then NED when used)
-/// with their price level; prices where known.
+async fn update_gas(
+    shared: &Shared,
+    client: &reqwest::Client,
+    backfill: Date,
+    today: Date,
+) -> anyhow::Result<()> {
+    let utc = jiff::tz::TimeZone::UTC;
+    let last = lock(&shared.store)
+        .market_inputs("gas", 0)?
+        .keys()
+        .next_back()
+        .map(|&h| Timestamp::from_second(h).map(|t| t.to_zoned(utc.clone()).date()))
+        .transpose()?;
+    let from = last.map_or(backfill, |d| d.max(backfill));
+    let rows: BTreeMap<i64, Vec<f64>> = gas(client, from, today.checked_add(2.days())?)
+        .await?
+        .into_iter()
+        .map(|(hour, eur_per_mwh)| (hour, vec![eur_per_mwh]))
+        .collect();
+    tokio::task::block_in_place(|| lock(&shared.store).save_market_inputs("gas", &rows))
+}
+
+/// The hours to train on or forecast: inputs (weather, then NED when used,
+/// then the gas price when there's a history of it) with their price level;
+/// prices where known.
 fn hours(
     store: &Store,
     with_ned: bool,
@@ -368,12 +434,19 @@ fn hours(
     } else {
         BTreeMap::new()
     };
+    // The gas price a day before the hour: known when the forecast is made.
+    // On a year of prices it took 3 % off the error; on the windless winter
+    // peaks it hardly helps, those are scarcity rather than fuel.
+    let gas = store.market_inputs("gas", from - 3 * 86_400)?;
     let hours = weather
         .iter()
         .filter_map(|(&hour, w)| {
             let mut inputs = w.clone();
             if with_ned {
                 inputs.extend(ned.get(&hour)?);
+            }
+            if !gas.is_empty() {
+                inputs.push(*gas.range(..=hour - 86_400).next_back()?.1.first()?);
             }
             Some(PriceHour {
                 hour,
@@ -416,6 +489,7 @@ async fn train(shared: &Arc<Shared>, with_ned: bool) {
         "validation_mae_eur_mwh": fit.validation_mae,
         "baseline_mae_eur_mwh": fit.baseline_mae,
         "with_ned": with_ned,
+        "with_gas": lock(&shared.store).market_inputs("gas", now.as_second() - 86_400 * 3).is_ok_and(|g| !g.is_empty()),
     });
     if let Err(error) =
         lock(&shared.store).save_model("price", now, &serde_json::json!({}), &metrics, promoted)
@@ -457,4 +531,38 @@ fn publish_forecast(shared: &Shared, with_ned: bool) {
         }
     }
     shared.price_forecast.send_replace(Arc::new(slots));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_hour_gets_the_gas_price_of_a_day_before() {
+        let mut store = Store::in_memory().unwrap();
+        let day = 86_400;
+        let start = 1_796_256_000; // 2026-12-02T00:00Z
+        let hours: Vec<i64> = (0..48).map(|h| start + h * 3600).collect();
+        let weather: BTreeMap<i64, Vec<f64>> = hours.iter().map(|&h| (h, vec![5.0])).collect();
+        // Twenty days of prices before, for the price level.
+        let prices: BTreeMap<i64, f64> = (0..24 * 22)
+            .map(|h| (start - 20 * day + h * 3600, 100.0))
+            .collect();
+        // Gas from 06:00 UTC each day: 80, then 90 €/MWh.
+        let gas = BTreeMap::from([
+            (start - day + 6 * 3600, vec![80.0]),
+            (start + 6 * 3600, vec![90.0]),
+        ]);
+        store.save_market_inputs("weather", &weather).unwrap();
+        store.save_market_prices(&prices).unwrap();
+        let (without, _) = super::hours(&store, false, start).unwrap();
+        assert_eq!(without[0].inputs, vec![5.0]);
+        store.save_market_inputs("gas", &gas).unwrap();
+        let (with, _) = super::hours(&store, false, start).unwrap();
+        // 2 Dec 05:00: a day earlier is before the first gas day, so no hour.
+        assert!(with.iter().all(|h| h.hour >= start + 6 * 3600));
+        let at = |hour: i64| with.iter().find(|h| h.hour == hour).unwrap().inputs.clone();
+        assert_eq!(at(start + 12 * 3600), vec![5.0, 80.0]);
+        assert_eq!(at(start + 30 * 3600), vec![5.0, 90.0]);
+    }
 }

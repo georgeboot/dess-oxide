@@ -96,6 +96,8 @@ pub struct Shared {
     pub price_forecast: watch::Sender<Arc<BTreeMap<Slot, dess_core::EurPerKwh>>>,
     /// Where the database lives.
     pub data_dir: std::path::PathBuf,
+    /// The latest reading of the system, for the page.
+    pub live: Mutex<Option<dess_core::record::Sample>>,
     /// The GX device once connected, for the debug download. Weak, so it
     /// can still be closed at shutdown.
     pub venus: std::sync::OnceLock<std::sync::Weak<Venus>>,
@@ -235,6 +237,7 @@ impl Shared {
             price_model: watch::Sender::new(None),
             price_forecast: watch::Sender::new(Arc::new(BTreeMap::new())),
             data_dir: data_dir.to_owned(),
+            live: Mutex::new(None),
             venus: std::sync::OnceLock::new(),
             lang: Mutex::new(match config_language.as_str() {
                 "auto" => crate::i18n::Lang::En,
@@ -356,6 +359,7 @@ async fn record(venus: Arc<Venus>, shared: Arc<Shared>, mut stop: watch::Receive
                 soc.set_capacity(dess_core::WattHours(capacity.unwrap_or(0.0)));
                 sample.soc_pct = soc.update(now, sample.soc_pct, sample.battery);
                 *shared.soc.lock().expect("soc lock poisoned") = Some((now, sample.soc_pct));
+                *shared.live.lock().expect("live lock poisoned") = Some(sample.clone());
                 if warnings.clear() {
                     shared.update_status(|s| s.problem = None);
                 }

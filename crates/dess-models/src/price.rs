@@ -88,8 +88,11 @@ impl PriceFit {
     }
 }
 
-/// Fits the trees on hours (oldest first); every fifth day is held out.
-/// `None` without enough hours, or when they don't agree on their inputs.
+/// Fits the trees on hours (oldest first). Every fifth day is held out to
+/// score them against the fallback; the model returned is then fitted on
+/// all days, so a rare day (a windless, sunless winter peak) is learned
+/// even when it fell on a held-out day. `None` without enough hours, or
+/// when they don't agree on their inputs.
 pub fn fit(hours: &[PriceHour], tz: &TimeZone) -> Option<PriceFit> {
     let inputs = hours.first()?.inputs.len();
     if hours.len() < 24 * 30 || hours.iter().any(|h| h.inputs.len() != inputs) {
@@ -116,6 +119,15 @@ pub fn fit(hours: &[PriceHour], tz: &TimeZone) -> Option<PriceFit> {
             .iter()
             .filter_map(|h| Some((recent_median(&prices, h.hour)? - h.price).abs())),
     );
+    let rows: Vec<Vec<f64>> = hours
+        .iter()
+        .map(|h| features(h.hour, &h.inputs, h.level, tz))
+        .collect();
+    let targets: Vec<f64> = hours.iter().map(|h| h.price).collect();
+    let model = PriceModel {
+        trees: gbdt::fit(&rows, &targets, &Params::default()),
+        ..model
+    };
     Some(PriceFit {
         model,
         hours: hours.len(),
@@ -211,6 +223,31 @@ mod tests {
             fit.baseline_mae
         );
         assert!(fit.validation_mae < 5.0, "{}", fit.validation_mae);
+    }
+
+    #[test]
+    fn a_rare_day_is_learned_even_when_held_out() {
+        // One windless day with a third input at an extreme (a stand-in for
+        // a dunkelflaute) and prices five times the usual, on a held-out day.
+        let mut hours = market();
+        for h in &mut hours {
+            h.inputs.push(0.0);
+        }
+        let rare = hours
+            .iter()
+            .position(|h| is_validation_hour(h.hour) && h.hour > hours[0].hour + 60 * 86_400)
+            .unwrap();
+        for h in &mut hours[rare..rare + 24] {
+            h.inputs = vec![0.0, 0.0, 1.0];
+            h.price = 600.0;
+        }
+        let fit = fit(&hours, &TimeZone::UTC).unwrap();
+        let h = &hours[rare + 17];
+        let predicted = fit
+            .model
+            .predict(h.hour, &h.inputs, h.level, &TimeZone::UTC)
+            .unwrap();
+        assert!(predicted > 300.0, "{predicted}");
     }
 
     #[test]

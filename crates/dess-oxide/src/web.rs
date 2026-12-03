@@ -384,8 +384,13 @@ fn past_prices(
     Ok(PastPrices { actual, forecast })
 }
 
+/// Positions in [`money_by_period`]'s rows.
+const TODAY: usize = 0;
+const THIS_MONTH: usize = 3;
+const SINCE_START: usize = 4;
+
 /// Costs for today, yesterday, the last 7 days, this month and since
-/// recording began.
+/// recording began, in that order.
 fn money_by_period(
     shared: &Shared,
     store: &crate::store::Store,
@@ -475,7 +480,7 @@ fn render(
                     Some(view) => {
                         (control_card(shared))
                         (outage_card(shared, view, now))
-                        (now_cards(shared, view))
+                        (now_cards(shared, view, recorded.money))
                         (plan_section(shared, view, now))
                     }
                     None => p.muted { (l.t("No plan yet: waiting for the Victron data and day-ahead prices.", "Nog geen planning: wacht op de gegevens van de Victron en de day-aheadprijzen.")) },
@@ -632,15 +637,99 @@ fn outage_card(shared: &Shared, view: &PlanView, now: Timestamp) -> Markup {
     }
 }
 
-fn now_cards(shared: &Shared, view: &PlanView) -> Markup {
-    let l = shared.lang();
+fn now_cards(shared: &Shared, view: &PlanView, money: &[(&'static str, Money)]) -> Markup {
     let Some(first) = view.plan.slots.first() else {
         return html! {};
     };
-    let battery = first.battery_ac.0 / 1000.0;
+    html! {
+        section.cards {
+            (battery_card(shared, view))
+            (now_card(shared, first))
+            (price_card(shared, view, first))
+            (earned_card(shared, view, money))
+            (cheapest_start_card(shared))
+        }
+    }
+}
+
+/// How full the battery is, and when the plan has it empty or full next.
+fn battery_card(shared: &Shared, view: &PlanView) -> Markup {
+    let l = shared.lang();
     let soc = shared.soc(Timestamp::now()).unwrap_or(view.soc);
     let capacity_kwh = view.battery.capacity.0 / 1000.0;
     let above_reserve = ((soc - view.min_soc) / 100.0 * capacity_kwh).max(0.0);
+    let (low, high) = (view.min_soc + 0.5, view.settings.max_soc - 0.5);
+    let next = view
+        .plan
+        .slots
+        .iter()
+        .find(|s| (soc > low && s.soc_end <= low) || (soc < high && s.soc_end >= high));
+    html! {
+        div.card {
+            span.label { (l.t("Battery", "Accu")) }
+            span.value { (format!("{soc:.0} %")) }
+            span.sub {
+                (format!("{above_reserve:.1} kWh")) (l.t(" to use above the ", " bruikbaar boven de ")) (format!("{:.0} %", view.min_soc)) (l.t(" reserve", " reserve"))
+                @if let Some(s) = next {
+                    br;
+                    @if s.soc_end <= low {
+                        (l.t("The plan has it at ", "Volgens planning op ")) (format!("{:.0} %", view.min_soc)) (l.t(" at ", " om ")) (local(shared, s.slot.end(), "%H:%M"))
+                    } @else {
+                        (l.t("The plan has it full at ", "Volgens planning vol om ")) (local(shared, s.slot.end(), "%H:%M"))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What the battery, the grid, the house and the PV do right now, in words.
+fn now_card(shared: &Shared, first: &dess_core::planner::PlannedSlot) -> Markup {
+    let l = shared.lang();
+    let now = Timestamp::now();
+    let live = shared
+        .live
+        .lock()
+        .expect("live lock poisoned")
+        .clone()
+        .filter(|s| now.duration_since(s.at) <= SignedDuration::from_secs(10));
+    let kw = |w: f64| format!("{:.1} kW", w.abs() / 1000.0);
+    // The plan's battery power is on the AC side; a reading's at the battery.
+    let (battery, grid) = match &live {
+        Some(s) => (s.battery.0, s.grid.0),
+        None => (first.battery_ac.0, first.grid.0),
+    };
+    html! {
+        div.card {
+            span.label { (l.t("Now", "Nu")) @if live.is_none() { (l.t(" (planned)", " (gepland)")) } }
+            span.value {
+                @if battery < -50.0 { (l.t("discharging ", "ontlaadt ")) (kw(battery)) }
+                @else if battery > 50.0 { (l.t("charging ", "laadt ")) (kw(battery)) }
+                @else { (l.t("idle", "staat stil")) }
+            }
+            span.sub {
+                @match &live {
+                    Some(s) if !s.grid_connected => {
+                        (l.t("Power cut: the house runs on the battery", "Stroomstoring: het huis draait op de accu"))
+                    }
+                    _ => {
+                        @if grid < -50.0 { (kw(grid)) (l.t(" into the grid", " naar het net")) }
+                        @else if grid > 50.0 { (kw(grid)) (l.t(" from the grid", " van het net")) }
+                        @else { (l.t("nothing through the grid", "niets via het net")) }
+                    }
+                }
+                @if let Some(s) = &live {
+                    " · " (l.t("house ", "huis ")) (kw(s.load_out.0 + s.load_in.0))
+                    " · PV " (kw(s.pv_ac.0 + s.pv_dc.0))
+                }
+            }
+        }
+    }
+}
+
+/// The price now, and the prices at which the plan charges or discharges.
+fn price_card(shared: &Shared, view: &PlanView, first: &dess_core::planner::PlannedSlot) -> Markup {
+    let l = shared.lang();
     // The plan's value of stored energy, as break-even prices after losses
     // and wear (charged per kWh stored or taken out).
     let value = first.stored_energy_value.0;
@@ -648,68 +737,75 @@ fn now_cards(shared: &Shared, view: &PlanView) -> Markup {
     let efficiency = |ac: f64| view.battery.dc_for_ac(dess_core::Watts(ac)).0 / ac;
     let charge_below = (value - wear) * efficiency(3000.0);
     let discharge_above = (value + wear) * efficiency(-3000.0);
-    // What the plan expects to pay the grid (and wear) over its horizon.
-    let grid_cost: f64 = view.plan.slots.iter().map(|s| s.cost).sum();
-    let without_battery =
-        crate::planning::cost_without_battery(view, shared.config.pv_switchable());
-    let horizon_hours: f64 = view.plan.slots.iter().map(|s| s.hours).sum();
-    let soc_at_end = view.plan.slots.last().map_or(soc, |s| s.soc_end);
-    let action = if first.bypass {
-        "bypass"
-    } else if battery > 0.05 {
-        l.t("charging", "laden")
-    } else if battery < -0.05 {
-        l.t("discharging", "ontladen")
-    } else {
-        l.t("idle", "stil")
-    };
+    let (buy, sell) = (first.prices.buy.0, first.prices.sell.0);
     html! {
-        section.cards {
-            div.card {
-                span.label { (l.t("Battery", "Accu")) }
-                span.value { (format!("{soc:.1} %")) }
-                span.sub {
-                    (format!("{:.1} kWh", above_reserve)) (l.t(" to use above the ", " te gebruiken boven de "))
-                    (format!("{:.0} %", view.min_soc)) (l.t(" reserve", " reserve"))
-                    @if view.settings.max_soc < 100.0 {
-                        (l.t(", charged up to ", ", geladen tot ")) (format!("{:.0} %", view.settings.max_soc))
-                    }
-                    " (" (format!("{:.1} kWh", capacity_kwh)) (l.t(" in all)", " in totaal)"))
+        div.card {
+            span.label { (l.t("Price now", "Prijs nu")) }
+            span.value { (format!("€{buy:.3}")) }
+            span.sub {
+                @if (buy - sell).abs() > 0.0005 {
+                    (l.t("sell €", "teruglevering €")) (format!("{sell:.3}")) ". "
+                }
+                @if let Some(why) = sell_note(shared, first.slot) { (why) ". " }
+                (l.t("Charging from the grid pays below €", "Laden uit het net loont onder €")) (format!("{charge_below:.2}"))
+                (l.t(", discharging into it above €", ", ontladen naar het net boven €")) (format!("{discharge_above:.2}")) "."
+            }
+        }
+    }
+}
+
+/// The end of a period: midnight as the day before's 24:00.
+fn until_label(shared: &Shared, until: Timestamp) -> String {
+    let zoned = until.to_zoned(shared.tz.clone());
+    if zoned.hour() == 0 && zoned.minute() == 0 {
+        let day = until - SignedDuration::from_secs(1);
+        format!("{} 24:00", local(shared, day, "%a"))
+    } else {
+        local(shared, until, "%a %H:%M")
+    }
+}
+
+/// What the battery has saved against having none, and what the plan
+/// expects it to save until the end of the published prices.
+fn earned_card(shared: &Shared, view: &PlanView, money: &[(&'static str, Money)]) -> Markup {
+    let l = shared.lang();
+    let saved = |i: usize| {
+        money
+            .get(i)
+            .filter(|(_, m)| m.hours > 0.0)
+            .map(|(_, m)| m.without_battery - m.actual)
+    };
+    let published = view
+        .plan
+        .slots
+        .iter()
+        .take_while(|s| !s.estimated_price)
+        .count();
+    let ahead = (published > 0).then(|| {
+        let cost: f64 = view.plan.slots[..published].iter().map(|s| s.cost).sum();
+        let without =
+            crate::planning::cost_without_battery(view, shared.config.pv_switchable(), published);
+        (without - cost, view.plan.slots[published - 1].slot.end())
+    });
+    let since = lock(&shared.store).first_recorded().ok().flatten();
+    html! {
+        div.card {
+            span.label { (l.t("Saved this month", "Opgeleverd deze maand")) }
+            span.value { (saved(THIS_MONTH).map_or_else(|| "—".to_owned(), eur)) }
+            span.sub {
+                (l.t("Against no battery. ", "Tegenover geen accu. "))
+                @if let Some(today) = saved(TODAY) {
+                    (l.t("Today ", "Vandaag ")) (eur(today))
+                    @if today < 0.0 { (l.t(" (charging for later counts as a cost)", " (laden voor later telt als kosten)")) }
+                    ". "
+                }
+                @if let (Some(all), Some(first)) = (saved(SINCE_START), since) {
+                    (l.t("Since ", "Sinds ")) (local(shared, first.start(), "%-d %b")) " " (eur(all)) ". "
+                }
+                @if let Some((expected, until)) = ahead {
+                    (l.t("Expected until ", "Verwacht tot ")) (until_label(shared, until)) (l.t(" (the published prices): ", " (de gepubliceerde prijzen): ")) strong { (eur(expected)) } "."
                 }
             }
-            div.card { span.label { (l.t("This quarter hour", "Dit kwartier")) } span.value { (format!("{battery:+.1} kW")) } span.sub { (action) (l.t(", grid ", ", net ")) (format!("{:+.1} kW", first.grid.0 / 1000.0)) } }
-            div.card {
-                span.label { (l.t("Price now", "Prijs nu")) }
-                span.value { (format!("€{:.3}", first.prices.buy.0)) }
-                span.sub {
-                    (l.t("sell €", "teruglevering €")) (format!("{:.3}", first.prices.sell.0))
-                    @if let Some(why) = sell_note(shared, first.slot) { " · " (why) }
-                }
-            }
-            div.card {
-                span.label { (l.t("One more kWh in the battery is worth", "Eén kWh extra in de accu is waard")) }
-                span.value { (format!("€{:.3}", value)) }
-                span.sub {
-                    (l.t("So charging from the grid pays below €", "Laden uit het net loont dus onder €")) (format!("{:.3}", charge_below))
-                    (l.t(" a kWh, and discharging into the grid above €", " per kWh, en ontladen naar het net boven €")) (format!("{:.3}", discharge_above))
-                    (l.t(" (with the losses at 3 kW", " (met de verliezen bij 3 kW"))
-                    @if wear > 0.0 { (l.t(" and the wear", " en de slijtage")) }
-                    (l.t("). In between, the battery holds.", "). Daartussen blijft de accu staan."))
-                }
-            }
-            div.card {
-                span.label { (l.t("Grid cost ahead", "Netkosten vooruit")) }
-                span.value { (eur(grid_cost)) }
-                span.sub {
-                    (l.t("over the next ", "over de komende ")) (format!("{horizon_hours:.0}")) (l.t(" h, ", " uur, "))
-                    @if wear > 0.0 { (l.t("with wear, ", "met slijtage, ")) }
-                    (l.t("with the battery going from ", "terwijl de accu van ")) (format!("{soc:.0} %")) (l.t(" to ", " naar "))
-                    (format!("{soc_at_end:.0} %")) (l.t("; negative is money earned. ", " gaat; negatief is geld verdiend. "))
-                    (l.t("Without the battery ", "Zonder accu ")) (eur(without_battery)) ", "
-                    strong { (eur(without_battery - grid_cost)) (l.t(" saved", " bespaard")) } "."
-                }
-            }
-            (cheapest_start_card(shared))
         }
     }
 }
@@ -1405,6 +1501,7 @@ fn price_model_section(shared: &Shared) -> Markup {
                 (l.t("Forecast from wind and sun in NL and Germany, temperature, the time of day and week, holidays and the recent price level",
                      "Voorspeld uit wind en zon in NL en Duitsland, temperatuur, het tijdstip, de dag, feestdagen en het recente prijsniveau"))
                 @if m.metrics["with_ned"].as_bool() == Some(true) { (l.t(", plus NED's Dutch wind and solar forecasts", ", plus de Nederlandse wind- en zonvoorspellingen van NED")) }
+                @if m.metrics["with_gas"].as_bool() == Some(true) { (l.t(", and the gas price", ", en de gasprijs")) }
                 ". " (l.t("Trained ", "Getraind ")) (local(shared, m.trained_at, "%a %d %b %H:%M"))
                 (l.t(" on ", " op ")) (m.metrics["hours"]) (l.t(" hours. Held-out error ", " uur. Fout op achtergehouden dagen "))
                 (format!("{:.2} ct/kWh", ct("validation_mae_eur_mwh", m)))
