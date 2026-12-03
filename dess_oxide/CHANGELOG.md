@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.26.1
+
+- **Power cuts without a grid meter.** Where the inverters' input is the
+  grid measurement, Venus stops publishing the grid's power while the grid
+  is down. dess-oxide took that for missing data ("system/0/Ac/Grid is not
+  available; not recording") instead of a power cut. It now records the
+  island as such: nothing through the grid connection, the page's mode strip
+  shows the outage, and control steps aside for plain ESS as intended. The
+  Victron ran the island fine either way, and Home Assistant's grid sensor
+  was right all along.
+
 ## 0.26.0
 
 - **What the battery saves, ahead and so far.** The "grid cost ahead" card

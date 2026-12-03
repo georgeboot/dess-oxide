@@ -35,7 +35,16 @@ pub fn sample(snapshot: &Snapshot, at: Timestamp) -> Result<Sample, ReadingError
     let battery = power(snapshot, "system/0/Dc/Battery/Power")?;
     let battery_voltage = required(snapshot, "system/0/Dc/Battery/Voltage")?;
 
-    let grid = phases(snapshot, "system/0/Ac/Grid")?.ok_or_else(|| missing("system/0/Ac/Grid"))?;
+    let grid_connected =
+        snapshot.number("system/0/Ac/ActiveIn/Source") != Some(SOURCE_DISCONNECTED);
+    let grid = match phases(snapshot, "system/0/Ac/Grid")? {
+        Some(grid) => grid,
+        // Islanded nothing flows through the grid connection, and without a
+        // grid meter (the inverters' input is the measurement) Venus stops
+        // publishing it.
+        None if !grid_connected => Watts::ZERO,
+        None => return Err(missing("system/0/Ac/Grid")),
+    };
     let pv_on_grid = phases(snapshot, "system/0/Ac/PvOnGrid")?.unwrap_or(Watts::ZERO);
     let pv_on_output = phases(snapshot, "system/0/Ac/PvOnOutput")?.unwrap_or(Watts::ZERO);
     let pv_dc = optional_power(snapshot, "system/0/Dc/Pv/Power")?.unwrap_or(Watts::ZERO);
@@ -61,8 +70,6 @@ pub fn sample(snapshot: &Snapshot, at: Timestamp) -> Result<Sample, ReadingError
         None => grid + pv_on_grid - inverter_in,
     };
 
-    let grid_connected =
-        snapshot.number("system/0/Ac/ActiveIn/Source") != Some(SOURCE_DISCONNECTED);
     let relays = [0, 1].map(|i| {
         snapshot
             .number(&format!("system/0/Relay/{i}/State"))
@@ -352,6 +359,29 @@ mod tests {
         values.push(("system/0/Ac/ActiveIn/Source", n(240.0)));
         let s = sample(&snapshot(&values), Timestamp::UNIX_EPOCH).unwrap();
         assert!(!s.grid_connected);
+    }
+
+    #[test]
+    fn an_island_without_a_grid_meter_still_records() {
+        // As George's Cerbo published it during the outage of 3 December 2026:
+        // no grid meter, so with the input gone the grid paths go null.
+        let mut values = georges_cerbo();
+        values.retain(|(k, _)| !k.starts_with("system/0/Ac/Grid/"));
+        values.extend([
+            ("system/0/Ac/ActiveIn/Source", n(240.0)),
+            ("system/0/Ac/Grid/L1/Power", Value::Null),
+            ("system/0/Ac/Grid/L2/Power", Value::Null),
+            ("system/0/Ac/Grid/L3/Power", Value::Null),
+        ]);
+        let s = sample(&snapshot(&values), Timestamp::UNIX_EPOCH).unwrap();
+        assert!(!s.grid_connected);
+        assert_eq!(s.grid, Watts::ZERO);
+        // Connected, the grid is still required.
+        values.retain(|(k, _)| *k != "system/0/Ac/ActiveIn/Source");
+        assert_eq!(
+            sample(&snapshot(&values), Timestamp::UNIX_EPOCH),
+            Err(ReadingError::Missing("system/0/Ac/Grid".into()))
+        );
     }
 
     #[test]
