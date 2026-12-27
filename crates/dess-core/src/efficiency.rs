@@ -137,8 +137,9 @@ pub struct LearnedLosses {
 /// a direction's curve is trusted over the prior.
 const MIN_SAMPLES: u64 = 600;
 const MIN_SPAN_W: f64 = 1500.0;
-/// Idle samples (ESS regulating, the inverters converting next to nothing)
-/// needed before the measured standby draw replaces the prior.
+/// Idle samples (ESS regulating, the inverters converting next to nothing:
+/// within 50 W of zero on the AC or the DC side) needed before the measured
+/// standby draw replaces the prior.
 const MIN_IDLE_SAMPLES: f64 = 300.0;
 /// Older bins count less: half weight per month.
 const HALF_LIFE_DAYS: f64 = 30.0;
@@ -164,16 +165,20 @@ pub fn fit_losses(bins: &[(f64, i32, BinStats)], standby_prior: f64) -> LearnedL
             (ac, loss, n * 0.5f64.powf(age / HALF_LIFE_DAYS))
         })
         .collect();
+    // Idle is converting next to nothing, on either side: with the grid at
+    // the loads the inverters' own draw comes from the battery (AC near
+    // zero), and holding the battery it comes from the grid (DC near zero).
+    let idle = |p: &(f64, f64, f64)| p.0.abs() <= 50.0 || (p.0 - p.1).abs() <= 50.0;
     let (idle_loss, idle_weight) = points
         .iter()
-        .filter(|p| p.0.abs() <= 50.0)
+        .filter(|p| idle(p))
         .fold((0.0, 0.0), |(l, w), p| (l + p.1 * p.2, w + p.2));
     let standby = (idle_weight >= MIN_IDLE_SAMPLES).then(|| (idle_loss / idle_weight).max(0.0));
     let a = standby.unwrap_or(standby_prior);
     let direction = |charging: bool| -> Option<LossCurve> {
         let active: Vec<(f64, f64, f64)> = points
             .iter()
-            .filter(|p| p.0.abs() > 50.0 && (p.0 > 0.0) == charging)
+            .filter(|p| !idle(p) && (p.0 > 0.0) == charging)
             .map(|&(ac, loss, w)| (ac.abs(), loss - a, w))
             .collect();
         let samples: f64 = active.iter().map(|p| p.2).sum();
@@ -274,6 +279,11 @@ mod tests {
 
     /// Bins from a known curve: 40 W standby, charge 2 %·P + 1e-5·P².
     fn bins() -> Vec<(f64, i32, BinStats)> {
+        bins_with(40.0)
+    }
+
+    /// Samples of a known curve on top of `standby`, idling at AC zero.
+    fn bins_with(standby: f64) -> Vec<(f64, i32, BinStats)> {
         (-80..=80)
             .filter(|b: &i32| b.unsigned_abs().is_multiple_of(5))
             .map(|b| {
@@ -284,7 +294,7 @@ mod tests {
                 } else {
                     (0.01, 1.5e-5)
                 };
-                let loss = 40.0 + lin * p + quad * p * p;
+                let loss = standby + lin * p + quad * p * p;
                 let dc = ac - loss;
                 // Minutes of idling, under a minute at each power.
                 let n = if b == 0 { 400u64 } else { 50 };
@@ -364,6 +374,49 @@ mod tests {
             (discharge.linear - 0.01).abs() < 1e-6 && (discharge.quadratic - 1.5e-5).abs() < 1e-9,
             "{discharge:?}"
         );
+    }
+
+    #[test]
+    fn a_held_battery_measures_the_standby_too() {
+        // Holding, the setpoint has the grid cover the inverters' own draw:
+        // 80 W on the AC side and nothing on the DC side. That's bin 1, not
+        // the bin around zero.
+        let holding = |n: u64| {
+            let stats = BinStats {
+                n,
+                sum_ac: 80.0 * n as f64,
+                ..BinStats::default()
+            };
+            (1.0, 1, stats)
+        };
+        let mut held: Vec<_> = bins_with(80.0)
+            .into_iter()
+            .filter(|(_, b, _)| *b != 0)
+            .collect();
+        held.push(holding(400));
+        let learned = fit_losses(&held, 60.0);
+        assert!((learned.standby.unwrap() - 80.0).abs() < 1e-6);
+        let charge = learned.charge.unwrap();
+        assert!((charge.linear - 0.02).abs() < 1e-6 && (charge.quadratic - 1e-5).abs() < 1e-9);
+        // On their own they measure the standby, and aren't charging samples.
+        let learned = fit_losses(&[holding(5000)], 60.0);
+        assert!((learned.standby.unwrap() - 80.0).abs() < 1e-6);
+        assert!(learned.charge.is_none());
+    }
+
+    #[test]
+    fn a_wrong_standby_in_the_setpoint_still_shows_the_real_one() {
+        // The setpoint adds the 60 W prior where the inverters draw 40 W: the
+        // other 20 W trickle into the battery, and the loss is the 40 W.
+        let n = 400u64;
+        let stats = BinStats {
+            n,
+            sum_ac: 60.0 * n as f64,
+            sum_dc: 20.0 * n as f64,
+            ..BinStats::default()
+        };
+        let learned = fit_losses(&[(1.0, 1, stats)], 60.0);
+        assert!((learned.standby.unwrap() - 40.0).abs() < 1e-6);
     }
 
     fn t(s: i64) -> Timestamp {
