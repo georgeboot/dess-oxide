@@ -95,6 +95,10 @@ pub fn replay(
             })
             .map_or(0.0, |d| d.battery_ac.0);
         let hours = 0.25;
+        // The policy asks; a nearly full battery takes less.
+        let ac = battery
+            .accepted_ac(soc / 100.0 * capacity, Watts(ac), hours)
+            .0;
         let energy =
             (soc / 100.0 * capacity + battery.dc_for_ac(Watts(ac)).0 * hours).clamp(0.0, capacity);
         let grid = h.load.0 + bypass.unwrap_or(battery.standby).0 + ac - pv.0;
@@ -268,6 +272,38 @@ mod tests {
                 && (drawing.soc_end - as_load.soc_end).abs() < 1e-9,
             "{drawing:?} {as_load:?}"
         );
+    }
+
+    #[test]
+    fn a_nearly_full_battery_fills_slowly_in_the_replay() {
+        // Dear all day, with one very cheap slot at the start: fill up in it.
+        let mut h = history(1000.0);
+        let cheap = SlotPrices {
+            buy: EurPerKwh(0.01),
+            sell: EurPerKwh(0.0),
+        };
+        for (i, slot) in h.iter_mut().enumerate() {
+            let dear = SlotPrices {
+                buy: EurPerKwh(0.45),
+                sell: EurPerKwh(0.40),
+            };
+            slot.prices = if i == 0 { cheap } else { dear };
+            for (j, f) in slot.forecasts.iter_mut().flatten().enumerate() {
+                f.prices = if i + j == 0 { cheap } else { dear };
+            }
+        }
+        let one = &h[..1];
+        let s = settings();
+        let tapered = BatteryModel {
+            charge_taper: vec![(80.0, 9_000.0), (90.0, 1_000.0), (100.0, 1_000.0)],
+            ..battery()
+        };
+        // Without a taper the slot takes it from 90 % to (nearly) full.
+        let free = replay(one, &battery(), &s, 10.0, 90.0);
+        // 1 kW at the terminals for a quarter stores 245 Wh of the 10 kWh.
+        let held = replay(one, &tapered, &s, 10.0, 90.0);
+        assert!((held.soc_end - 92.45).abs() < 0.05, "{}", held.soc_end);
+        assert!(held.cost < free.cost);
     }
 
     #[test]

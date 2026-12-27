@@ -32,7 +32,8 @@ pub struct Measured {
 /// What to do for the rest of the slot.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Decision {
-    /// Inverter/charger AC power, positive = charging.
+    /// Inverter/charger AC power, positive = charging. Their own standby
+    /// draw comes on top.
     pub battery_ac: Watts,
     /// The ESS grid setpoint that produces it, positive = import.
     pub setpoint: Watts,
@@ -63,10 +64,15 @@ pub fn decide(
         hours,
     };
     let energy = measured.soc_pct / 100.0 * battery.capacity.0;
+    // Not held to the charge taper: a nearly full battery takes what it
+    // takes, and the setpoint it then doesn't reach is how the taper is
+    // measured. `BatteryModel::accepted_ac` is what it takes.
     let (best, _) = stage.best(energy, measured.load.0, measured.pv.0);
     Some(Decision {
         battery_ac: Watts(best),
-        setpoint: Watts(measured.load.0 - measured.pv.0 + best),
+        // The grid power the decision was costed at: the measured loads don't
+        // include the inverters' own draw.
+        setpoint: Watts(measured.load.0 + battery.standby.0 + best - measured.pv.0),
         pv_on: plan.slots[t].pv_on,
         bypass: false,
     })
@@ -105,7 +111,12 @@ pub fn marginal_costs(
                 hours: planned.hours.max(1.0 / 3600.0),
             };
             let energy = planned.soc_start / 100.0 * capacity;
-            let pv = if planned.pv_on { forecast.pv.0 } else { 0.0 };
+            // Off, the PV inverter's own draw (a negative reading) remains.
+            let pv = if planned.pv_on {
+                forecast.pv.0
+            } else {
+                forecast.pv.0.min(0.0)
+            };
             let (_, base) = stage.best(energy, forecast.load.0, pv);
             let (_, with) = stage.best(energy, forecast.load.0 + extra.0, pv);
             (with - base) / (extra.0 * stage.hours / 1000.0)
@@ -303,6 +314,55 @@ mod tests {
             "doesn't drain into the car: {d:?}"
         );
         assert!(d.setpoint.0 > 7000.0);
+    }
+
+    #[test]
+    fn the_setpoint_includes_the_inverters_own_draw() {
+        let b = battery();
+        let measured = |soc_pct| Measured {
+            load: Watts(1500.0),
+            pv: Watts(400.0),
+            soc_pct,
+        };
+        // Charging, discharging and holding.
+        for (prices, soc, sign) in [
+            ([(0.05, 0.02), (0.60, 0.50)], 20.0, 1.0),
+            ([(0.60, 0.50), (0.05, 0.02)], 80.0, -1.0),
+            ([(0.25, 0.05), (0.25, 0.05)], 0.0, 0.0),
+        ] {
+            let p = make(&prices, 1500.0, soc);
+            let d = decide(&p, &b, &settings(), 0.0, start(), measured(soc)).unwrap();
+            if sign == 0.0 {
+                assert_eq!(d.battery_ac, Watts::ZERO);
+            } else {
+                assert!(d.battery_ac.0 * sign > 0.0, "{d:?}");
+            }
+            let expected = 1500.0 - 400.0 + d.battery_ac.0 + b.standby.0;
+            assert!((d.setpoint.0 - expected).abs() < 1e-9, "{d:?}");
+        }
+    }
+
+    #[test]
+    fn switched_off_pv_still_draws() {
+        // An empty battery, and an import limit that the extra load just
+        // reaches: the PV inverter's 9 W go over it, also with the PV off.
+        let limited = PlannerSettings {
+            max_import: Watts(1560.0),
+            ..settings()
+        };
+        let prices = [(0.25, 0.05)];
+        let mut p = make_with(&prices, 500.0, 0.0, &limited);
+        let mut costs = |pv_on: bool, pv: f64| {
+            p.slots[0].pv_on = pv_on;
+            let mut forecasts = forecasts(&prices, 500.0);
+            forecasts[0].pv = Watts(pv);
+            marginal_costs(&p, &forecasts, &battery(), &limited, 0.0, Watts(1000.0))[0]
+        };
+        let drawing = costs(true, -9.0);
+        assert!(drawing > costs(true, 0.0) + 0.05, "{drawing}");
+        assert!((costs(false, -9.0) - drawing).abs() < 1e-9);
+        // Production does go away.
+        assert!((costs(false, 3000.0) - costs(false, 0.0)).abs() < 1e-9);
     }
 
     #[test]

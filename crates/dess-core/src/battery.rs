@@ -122,6 +122,34 @@ impl BatteryModel {
         points.last().map_or(f64::INFINITY, |&(_, w)| w)
     }
 
+    /// The AC power a battery holding `energy` Wh takes over `hours` when
+    /// asked for `ac`: charging, no more than the taper allows at the SoC
+    /// halfway (the planner's rule); discharging, as asked.
+    pub fn accepted_ac(&self, energy: f64, ac: Watts, hours: f64) -> Watts {
+        let capacity = self.capacity.0;
+        let within = |ac: f64| {
+            let dc = self.dc_for_ac(Watts(ac)).0;
+            let end = (energy + dc * hours).min(capacity);
+            let midway = f64::midpoint(energy, end) / capacity * 100.0;
+            dc / self.cell_efficiency.clamp(0.5, 1.0) <= self.max_charge_terminal(midway) + 1e-6
+        };
+        if ac.0 <= 0.0 || self.charge_taper.is_empty() || within(ac.0) {
+            return ac;
+        }
+        // More power is more at the terminals and a higher SoC halfway, so
+        // the most it takes is where the two meet.
+        let (mut low, mut high) = (0.0, ac.0);
+        for _ in 0..40 {
+            let mid = f64::midpoint(low, high);
+            if within(mid) {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        Watts(low)
+    }
+
     /// How fast the stored energy changes for AC power `ac` (positive =
     /// charging): the inverters' conversion losses and the cells' own.
     pub fn dc_for_ac(&self, ac: Watts) -> Watts {
@@ -170,6 +198,28 @@ mod tests {
             .unwrap()
             .0;
         assert!((ac - 3000.0).abs() < 1e-6, "{ac}");
+    }
+
+    #[test]
+    fn a_nearly_full_battery_takes_less_than_asked() {
+        let tapered = BatteryModel {
+            charge_taper: vec![(90.0, 10_000.0), (95.0, 1_000.0), (100.0, 1_000.0)],
+            ..prior()
+        };
+        let at = |soc: f64| soc / 100.0 * tapered.capacity.0;
+        let terminals = |ac: Watts| tapered.dc_for_ac(ac).0 / tapered.cell_efficiency;
+        // Above 95 % it takes 1 kW at its terminals, whatever is asked.
+        let taken = tapered.accepted_ac(at(96.0), Watts(10_000.0), 0.25);
+        assert!((terminals(taken) - 1_000.0).abs() < 1.0, "{taken:?}");
+        // Less than that, discharging, and far from full: as asked.
+        for (soc, ac) in [(96.0, 500.0), (96.0, -8_000.0), (50.0, 10_000.0)] {
+            assert_eq!(tapered.accepted_ac(at(soc), Watts(ac), 0.25), Watts(ac));
+        }
+        // Without a taper there's nothing to hold it to.
+        assert_eq!(
+            prior().accepted_ac(at(96.0), Watts(10_000.0), 0.25),
+            Watts(10_000.0)
+        );
     }
 
     fn prior() -> BatteryModel {

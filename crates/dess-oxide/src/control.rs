@@ -94,7 +94,7 @@ impl Override {
     }
 
     /// The battery AC power it asks for (positive = charging), within the
-    /// battery's range and SoC limits.
+    /// battery's range and SoC limits. The inverters' own draw comes on top.
     pub fn battery_power(
         self,
         measured: Measured,
@@ -115,9 +115,10 @@ impl Override {
             Self::Hold => 0.0,
             Self::Charge => can_charge,
             Self::Discharge => -can_discharge,
-            Self::SelfConsumption => {
-                (measured.pv.0 - measured.load.0).clamp(-can_discharge, can_charge)
-            }
+            // Nothing from or to the grid: the battery also covers the
+            // inverters' own draw.
+            Self::SelfConsumption => (measured.pv.0 - measured.load.0 - battery.standby.0)
+                .clamp(-can_discharge, can_charge),
         }
     }
 }
@@ -354,7 +355,9 @@ fn evaluate(
     if let Some(mode) = active_override(&lock(&shared.store), now) {
         let battery_ac = mode.battery_power(measured, &view.battery, view.min_soc);
         decision.battery_ac = Watts(battery_ac);
-        decision.setpoint = Watts(measured.load.0 - measured.pv.0 + battery_ac);
+        // As in `decide`: the grid power with the inverters' own draw.
+        decision.setpoint =
+            Watts(measured.load.0 + view.battery.standby.0 + battery_ac - measured.pv.0);
         decision.bypass = bypass_available && mode == Override::Hold;
     }
     let limit = |w: f64| w.clamp(-view.settings.max_export.0, view.settings.max_import.0);
@@ -591,7 +594,11 @@ mod tests {
         assert_eq!(power(Override::Charge, 100.0), 0.0);
         assert!(power(Override::Discharge, 50.0) < 0.0);
         assert_eq!(power(Override::Discharge, 20.0), 0.0);
-        assert_eq!(power(Override::SelfConsumption, 50.0), -1000.0);
+        // The 1 kW the house lacks and the inverters' own draw: no grid.
+        assert_eq!(
+            power(Override::SelfConsumption, 50.0),
+            -1000.0 - battery.standby.0
+        );
         assert_eq!(power(Override::SelfConsumption, 15.0), 0.0);
         for mode in Override::ALL {
             assert_eq!(Override::from_key(mode.key()), Some(mode));
