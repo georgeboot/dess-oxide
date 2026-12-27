@@ -271,16 +271,26 @@ async fn page(State(shared): State<Arc<Shared>>) -> Html<String> {
     let now = Timestamp::now();
     let view = shared.plan.borrow().clone();
     let since = Slot::containing(now - SignedDuration::from_hours(24));
-    let history = tokio::task::block_in_place(|| {
-        lock(&shared.store).history(since, !shared.config.ev.on_input)
-    })
-    .unwrap_or_else(|error| {
-        error!(%error, "reading history");
-        Vec::new()
-    });
-    let (models, (losses, capacity), (accuracy, money, days, prices)) =
+    let (history, models, (losses, capacity), (accuracy, money, days, prices)) =
         tokio::task::block_in_place(|| {
-            let store = lock(&shared.store);
+            // The forecast accuracy goes through every stored plan: not
+            // while holding the store the executor needs every second.
+            let reader = shared.reader();
+            let shared_store;
+            let store: &crate::store::Store = match &reader {
+                Ok(reader) => reader,
+                Err(error) => {
+                    error!("reading on the service's own connection: {error:#}");
+                    shared_store = lock(&shared.store);
+                    &shared_store
+                }
+            };
+            let history = store
+                .history(since, !shared.config.ev.on_input)
+                .unwrap_or_else(|error| {
+                    error!(%error, "reading history");
+                    Vec::new()
+                });
             let models = ["pv", "heat_pump", "load"].map(|name| {
                 store.model(name).unwrap_or_else(|error| {
                     error!(%error, name, "reading a model");
@@ -299,27 +309,27 @@ async fn page(State(shared): State<Arc<Shared>>) -> Html<String> {
                 });
             let battery = (
                 crate::planning::learned_losses(
-                    &store,
+                    store,
                     now,
                     view.as_ref().map_or(1, |v| v.limits.units),
                 )
                 .ok(),
-                crate::planning::learned_capacity(&store, now).ok(),
+                crate::planning::learned_capacity(store, now).ok(),
             );
-            let money = money_by_period(&shared, &store, now).unwrap_or_else(|error| {
+            let money = money_by_period(&shared, store, now).unwrap_or_else(|error| {
                 error!(%error, "reading costs");
                 Vec::new()
             });
-            let days = crate::accuracy::daily(&store, &shared.config, &shared.tz, now, 7)
+            let days = crate::accuracy::daily(store, &shared.config, &shared.tz, now, 7)
                 .unwrap_or_else(|error| {
                     error!(%error, "reading daily forecast accuracy");
                     Vec::new()
                 });
-            let prices = past_prices(&shared, &store, since, now).unwrap_or_else(|error| {
+            let prices = past_prices(&shared, store, since, now).unwrap_or_else(|error| {
                 error!(%error, "reading past prices");
                 PastPrices::default()
             });
-            (models, battery, (accuracy, money, days, prices))
+            (history, models, battery, (accuracy, money, days, prices))
         });
     let page = render(
         &shared,

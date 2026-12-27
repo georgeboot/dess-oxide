@@ -107,6 +107,12 @@ impl Shared {
     pub fn lang(&self) -> crate::i18n::Lang {
         *self.lang.lock().expect("lock poisoned")
     }
+
+    /// A read-only connection of its own, for work that takes long: the
+    /// executor needs `store` every second, so nothing may hold on to it.
+    pub fn reader(&self) -> anyhow::Result<Store> {
+        Store::open_reader(&self.data_dir.join("dess.db"))
+    }
 }
 
 /// What the page shows about the service itself.
@@ -600,7 +606,7 @@ async fn compare_policies(shared: &Arc<Shared>) {
     let started = std::time::Instant::now();
     let result = tokio::task::spawn_blocking(move || {
         let tariff = for_replay.tariff.as_ref().context("no tariff")?;
-        let inputs = crate::comparison::gather(&lock(&for_replay.store), now, DAYS)?;
+        let inputs = crate::comparison::gather(&for_replay.reader()?, now, DAYS)?;
         anyhow::Ok(crate::comparison::compare(inputs, &view, tariff, now))
     })
     .await;
@@ -626,7 +632,7 @@ async fn train_pv(shared: &Arc<Shared>, location: LocationConfig) {
     let now = Timestamp::now();
     let shared_for_fit = Arc::clone(shared);
     let result = tokio::task::spawn_blocking(move || {
-        let store = lock(&shared_for_fit.store);
+        let store = shared_for_fit.reader()?;
         crate::training::train_pv(&store, &shared_for_fit.config, location, now)
     })
     .await;
@@ -688,7 +694,7 @@ async fn train_house(shared: &Arc<Shared>) {
     let now = Timestamp::now();
     let for_fit = Arc::clone(shared);
     let result = tokio::task::spawn_blocking(move || {
-        let store = lock(&for_fit.store);
+        let store = for_fit.reader()?;
         let battery = for_fit.plan.borrow().as_ref().map(|v| v.battery.clone());
         crate::training::train_house(&store, &for_fit.config, battery.as_ref(), &for_fit.tz, now)
     })
@@ -1243,5 +1249,47 @@ mod tests {
             next_price_check(at("2026-09-27T11:10:00Z"), &tz, true),
             Duration::from_secs(3600)
         );
+    }
+
+    /// The executor holds the store now and then, and needs it every second:
+    /// training must get by without it until there's something to save.
+    #[test]
+    fn training_does_not_need_the_shared_store() {
+        let dir = std::env::temp_dir().join(format!("dess-oxide-train-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config: Config = toml::from_str(
+            r#"
+            [victron]
+            host = "x"
+            [[pv]]
+            kwp = 5.0
+            tilt = 30
+            azimuth = 180
+            "#,
+        )
+        .unwrap();
+        let store = Store::open(&dir.join("dess.db")).unwrap();
+        let shared = Arc::new(Shared::new(config, store, &dir).unwrap());
+        let location = LocationConfig {
+            latitude: 52.0,
+            longitude: 5.0,
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+
+        // No history, so it reads, finds too little and has nothing to save.
+        let held = lock(&shared.store);
+        let trained = runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(20), train_pv(&shared, location)).await
+        });
+        drop(held);
+        assert!(trained.is_ok(), "training waited for the shared store");
+
+        drop(runtime);
+        drop(shared);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

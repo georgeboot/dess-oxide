@@ -13,7 +13,7 @@ use dess_core::solar::Irradiance;
 use dess_core::weather::Weather;
 use dess_core::weather_correction::Observation;
 use dess_core::{EurPerKwh, Slot, WattHours, Watts};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OpenFlags, params};
 
 /// Schema migrations, applied in order; `PRAGMA user_version` counts how many ran.
 const MIGRATIONS: &[&str] = &[
@@ -287,6 +287,16 @@ impl Store {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         Self::init(conn)
+    }
+
+    /// A second, read-only connection to a database that [`Store::open`] has
+    /// opened, for long reads: with WAL neither side waits for the other.
+    /// Writing through it fails.
+    pub fn open_reader(path: &Path) -> anyhow::Result<Self> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(path, flags)
+            .with_context(|| format!("opening {} to read", path.display()))?;
+        Ok(Self { conn })
     }
 
     #[cfg(test)]
@@ -1593,5 +1603,56 @@ mod tests {
         assert_eq!(stored[&past], sunny, "the archive keeps the past");
         assert_eq!(stored[&future], cloudy);
         assert_eq!(store.last_weather_history().unwrap(), Some(past));
+    }
+
+    /// The executor reads and writes every second, also while a training
+    /// reads the whole history.
+    #[test]
+    fn a_long_read_on_a_reader_blocks_nothing() {
+        let dir = std::env::temp_dir().join(format!("dess-oxide-reader-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("dess.db");
+        let mut store = Store::open(&path).unwrap();
+        // Having to wait is a failure here, not a delay.
+        store.conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let first = Slot::containing("2026-09-27T00:00:00Z".parse().unwrap());
+        let slots: Vec<Slot> = std::iter::successors(Some(first), |s| Some(s.next()))
+            .take(101)
+            .collect();
+        let until = slots[100].next();
+        let prices: Vec<(Slot, f64)> = slots.iter().map(|&s| (s, 50.0)).collect();
+        store.save_prices(&prices[..100], true, "test", 0).unwrap();
+
+        let reader = Store::open_reader(&path).unwrap();
+        let mut query = reader
+            .conn
+            .prepare("SELECT slot_start FROM prices")
+            .unwrap();
+        let mut rows = query.query([]).unwrap();
+        assert!(rows.next().unwrap().is_some());
+
+        // In the middle of that read, the service's connection writes and reads.
+        store.set_setting("control", "on").unwrap();
+        store.save_prices(&prices[100..], true, "test", 0).unwrap();
+        assert_eq!(store.setting("control").unwrap().as_deref(), Some("on"));
+        assert_eq!(store.prices(first, until).unwrap().len(), 101);
+
+        // The read carries on with what it started from; the next one sees
+        // what was committed meanwhile.
+        let mut left = 0;
+        while rows.next().unwrap().is_some() {
+            left += 1;
+        }
+        assert_eq!(left, 99);
+        drop(rows);
+        drop(query);
+        assert_eq!(reader.prices(first, until).unwrap().len(), 101);
+        assert_eq!(reader.setting("control").unwrap().as_deref(), Some("on"));
+        // It can't write.
+        assert!(reader.set_setting("control", "off").is_err());
+
+        drop((reader, store));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

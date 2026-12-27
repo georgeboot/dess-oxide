@@ -464,7 +464,7 @@ async fn train(shared: &Arc<Shared>, with_ned: bool) {
     let for_fit = Arc::clone(shared);
     let result = tokio::task::spawn_blocking(move || {
         let from = now.as_second() - TRAINING_DAYS * 86_400;
-        let (hours, _) = hours(&lock(&for_fit.store), with_ned, from)?;
+        let (hours, _) = hours(&for_fit.reader()?, with_ned, from)?;
         let known: Vec<PriceHour> = hours.into_iter().filter(|h| h.price.is_finite()).collect();
         anyhow::Ok(price::fit(&known, &for_fit.tz))
     })
