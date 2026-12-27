@@ -454,7 +454,13 @@ fn moves(battery: &BatteryModel, step: f64, hours: f64) -> Vec<Move> {
 }
 
 fn grid_power(forecast: &SlotForecast, battery: &BatteryModel, m: &Move, pv_on: bool) -> f64 {
-    let pv = if pv_on { forecast.pv.0 } else { 0.0 };
+    // Switching PV off removes production only: a PV inverter's own draw
+    // (negative PV, at night) stays.
+    let pv = if pv_on {
+        forecast.pv.0
+    } else {
+        forecast.pv.0.min(0.0)
+    };
     let own = match bypass_draw(forecast, battery, m) {
         Some(draw) => draw.0,
         None => battery.standby.0,
@@ -696,6 +702,22 @@ mod tests {
         assert!(
             p.slots[1].grid.0 > 0.0,
             "imports at a negative price instead"
+        );
+    }
+
+    #[test]
+    fn switching_pv_off_does_not_remove_its_own_draw() {
+        // At night the PV inverter draws a little: negative PV.
+        let mut s = settings();
+        s.pv_switchable = true;
+        let p = run(&forecasts(&[0.30; 96], 500.0, -9.0), 50.0, &s);
+        assert!(p.slots.iter().all(|s| s.pv_on));
+        let as_load = run(&forecasts(&[0.30; 96], 509.0, 0.0), 50.0, &s);
+        assert!(
+            (p.expected_cost - as_load.expected_cost).abs() < 1e-9,
+            "{} {}",
+            p.expected_cost,
+            as_load.expected_cost
         );
     }
 

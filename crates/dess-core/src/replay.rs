@@ -75,7 +75,13 @@ pub fn replay(
         // A bypass slot runs in bypass whatever happens, as the executor
         // does; the others follow the policy.
         let bypass = planned.filter(|s| s.bypass).and(battery.bypass_draw);
-        let pv = if planned_pv { h.pv } else { Watts::ZERO };
+        // Switching PV off removes production only, not the PV inverter's
+        // own draw (negative PV).
+        let pv = if planned_pv {
+            h.pv
+        } else {
+            Watts(h.pv.0.min(0.0))
+        };
         let measured = Measured {
             load: h.load,
             pv,
@@ -217,6 +223,50 @@ mod tests {
         assert!(
             net(perfect) <= net(replayed) + 0.05,
             "{perfect:?} {replayed:?}"
+        );
+    }
+
+    #[test]
+    fn a_pv_inverters_own_draw_stays_when_pv_is_off() {
+        // Forecasts that make the plan switch PV off, while the PV measured
+        // is the inverter's own draw: it costs the same as that much load.
+        let mut h = history(1000.0);
+        for slot in &mut h {
+            for f in slot.forecasts.iter_mut().flatten() {
+                f.pv = Watts(6000.0);
+                f.prices.buy = EurPerKwh(-0.05);
+                f.prices.sell = EurPerKwh(-0.30);
+            }
+        }
+        let b = battery();
+        let s = PlannerSettings {
+            pv_switchable: true,
+            ..settings()
+        };
+        let first = planner::plan(&PlanRequest {
+            now: h[0].slot.start(),
+            soc_pct: 50.0,
+            pv_on: true,
+            battery: &b,
+            slots: h[0].forecasts.as_deref().unwrap(),
+            settings: &s,
+        });
+        assert!(!first.slots[0].pv_on);
+
+        let mut drawing = h.clone();
+        for slot in &mut drawing {
+            slot.pv = Watts(-9.0);
+        }
+        let mut as_load = h;
+        for slot in &mut as_load {
+            slot.load = Watts(slot.load.0 + 9.0);
+        }
+        let drawing = replay(&drawing, &b, &s, 10.0, 50.0);
+        let as_load = replay(&as_load, &b, &s, 10.0, 50.0);
+        assert!(
+            (drawing.cost - as_load.cost).abs() < 1e-9
+                && (drawing.soc_end - as_load.soc_end).abs() < 1e-9,
+            "{drawing:?} {as_load:?}"
         );
     }
 
