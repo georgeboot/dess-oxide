@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.27.1
+
+- **Control no longer drops out during the nightly training.** The
+  trainings held the database for about a minute, while the control loop
+  needs it every second: the GX device's heartbeat lapsed and control was
+  released for about a minute (every night at one site). The trainings, the
+  weekly replay and the page now read through a second, read-only
+  connection.
+- **The setpoint includes the inverters' own draw.** The plan counts the
+  grid as loads + battery + the inverters' standby − PV, but the setpoint
+  was written without the standby. The battery charged that much less, and
+  discharged that much more, than planned: 70 to 95 W with three
+  MultiPlus-II. The manual modes too: "accu vasthouden" now holds the
+  battery outside bypass as well, and "eigen verbruik" keeps the grid at
+  zero with the inverters' draw from the battery, as before.
+- **The standby draw is also measured while the battery holds.** It was
+  measured only with the inverters' AC side near zero (the battery covering
+  their draw). Holding, the grid covers it and the DC side is near zero:
+  those samples count too, and no longer as charging. With far more of them
+  the figure moves by some 10 W at first, and the loss curves around it fit
+  the measured losses at low power better.
+- **The replay knows the charge taper.** In "nagespeeld" a nearly full
+  battery took whatever it was asked; now it takes what the taper allows,
+  as in the plan. The control loop still asks for more on purpose: the
+  setpoint it then doesn't reach is how the taper is measured.
+- **Switching the PV off only removes production.** A PV inverter's own
+  draw at night (a slightly negative reading) made "perfecte voorkennis"
+  switch the PV off every night, for a saving that isn't there.
+
 ## 0.27.0
 
 - **New cards at the top of the page.**

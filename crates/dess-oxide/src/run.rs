@@ -1280,6 +1280,11 @@ mod tests {
             .build()
             .unwrap();
 
+        // The reader opens, and sees what the main connection wrote.
+        lock(&shared.store).set_setting("probe", "1").unwrap();
+        let read = shared.reader().unwrap().setting("probe").unwrap();
+        assert_eq!(read.as_deref(), Some("1"));
+
         // No history, so it reads, finds too little and has nothing to save.
         let held = lock(&shared.store);
         let trained = runtime.block_on(async {
