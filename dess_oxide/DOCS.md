@@ -73,8 +73,9 @@ on here.
   hours before the window until its end, so the Victron keeps it even if
   dess-oxide stops. The original minimum is restored afterwards.
 - **Shows** it all on the **dess-oxide** page in the sidebar:
-  - **Now**: what the battery is doing, the prices and the plan per quarter
-    hour, what comes next and the cheapest start for the dishwasher. Under
+  - **Now**: what the battery is doing and what comes next, the cheapest
+    start for the dishwasher, this month's result, and the prices and the
+    plan per quarter hour. Under
     **Options**, next to the control status: control the battery manually or
     prepare for a power cut;
   - **History**: the last 24 hours, 7 days, 30 days or everything, with

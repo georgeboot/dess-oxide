@@ -18,7 +18,7 @@ const eur = (v, digits = 2) =>
   (v < -0.5 / 10 ** digits ? '−' : '') + (LANG === 'nl' ? '€\u00a0' : '€') + num(Math.abs(v), digits);
 const kw = v => num(Math.abs(v)) + '\u00a0kW';
 const kwh = v => num(v, Math.abs(v) < 100 ? 1 : 0) + '\u00a0kWh';
-const signed = v => (v < -0.05 ? '−' : '') + kw(v);
+const percent = v => num(v, 0) + (LANG === 'nl' ? ' %' : '%');
 const lower = s => s.charAt(0).toLowerCase() + s.slice(1);
 const upper = s => s.charAt(0).toUpperCase() + s.slice(1);
 
@@ -36,22 +36,25 @@ const dayClock = time => `${weekday(time)} ${clock(time)}`;
 const endClock = time => clock(time) === '00:00' ? `${weekday(time - 1)} 24:00` : dayClock(time);
 const hourOf = time => +clock(time).slice(0, 2);
 // Local dates as YYYY-MM-DD.
-const dateOf = time => new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(time * 1000);
+const dateOf = time => {
+  const key = 'date' + zone;
+  formats[key] ??= new Intl.DateTimeFormat('sv-SE', { timeZone: zone });
+  return formats[key].format(time * 1000);
+};
 const noon = date => Date.parse(date + 'T12:00Z') / 1000;
 const addDays = (date, days) => new Date((noon(date) + days * 86400) * 1000).toISOString().slice(0, 10);
 const dateText = (date, options) => when(noon(date), options, 'UTC');
 const shortDate = date => dateText(date, { day: 'numeric', month: 'short' });
 
 for (const e of document.querySelectorAll('[data-t]')) e.textContent = t(e.dataset.t);
-for (const e of document.querySelectorAll('[data-label]')) e.ariaLabel = t(e.dataset.label);
-$('now-chart').ariaLabel = t('plan_title');
-$('history-chart').ariaLabel = t('tab_history');
+for (const e of document.querySelectorAll('[data-label]')) e.setAttribute('aria-label', t(e.dataset.label));
+$('now-chart').setAttribute('aria-label', t('plan_title'));
 
 // ---- State
 
 let state = null, timeline = null, days = null, system = null;
 let offline = false;
-let range = 'day', end = null, metric = 'saved';
+let range = 'day', end = null, metric = 'saved', parents = [];
 let quarters = null; // the day or 24 hours shown in the history
 
 const ICONS = {
@@ -62,11 +65,11 @@ const ICONS = {
   outage: '<path d="M8 3v5m8-5v5M5 8h14v2a7 7 0 0 1-14 0ZM12 17v5"/>',
 };
 const MODES = ['hold', 'charge', 'discharge', 'self_consumption'];
-const METRICS = { saved: 'in', house: 'house', pv: 'sun', import: 'mut', export: 'mut' };
+const METRICS = { saved: 'ok', house: 'house', pv: 'sun', import: 'mut', export: 'mut' };
 const RANGE_DAYS = { week: 7, month: 30 };
 
 const get = async path => {
-  const response = await fetch(path, { cache: 'no-store' });
+  const response = await fetch(path, { cache: 'no-store', signal: globalThis.AbortSignal?.timeout?.(15000) });
   if (!response.ok) throw new Error(`${path}: ${response.status}`);
   return response.json();
 };
@@ -79,7 +82,7 @@ const post = async (path, fields) => {
     console.error(error);
     failed = true;
   }
-  await refresh();
+  await refresh(true);
 };
 let failed = false;
 
@@ -92,8 +95,8 @@ const ACTION_KEY = { in: 'key_charge', out: 'key_discharge', idle: 'key_idle' };
 const swatch = (color, key) => `<span><i style="background:var(--${color})"></i>${t(key)}</span>`;
 const actionKey = () => swatch('in', 'key_charge') + swatch('out', 'key_discharge') + swatch('idle', 'key_idle');
 const powerKey = () => swatch('house', 'key_house') + swatch('sun', 'key_solar') + swatch('mut', 'key_grid');
-const sellsForLess = slots => slots.some(s => s.buy != null && Math.abs(s.buy - s.sell) > 0.0005);
-const sellKey = slots => sellsForLess(slots) ? swatch('ink', 'key_sell') : '';
+const separatePrice = s => s.buy != null && s.sell != null && Math.abs(s.buy - s.sell) > 0.0005;
+const sellKey = slots => slots.some(separatePrice) ? swatch('ink', 'key_sell') : '';
 
 // About `count` round values within [low, high].
 const ticks = (low, high, count) => {
@@ -105,37 +108,62 @@ const ticks = (low, high, count) => {
 };
 const tickText = (v, digits) => (v < -1e-9 ? '−' : '') + num(Math.abs(v), digits);
 
-const hint = () => `<span>${t(matchMedia('(hover: none)').matches ? 'hint_tap' : 'hint_hover')}</span>`;
-
-// Reading a chart: `pick` gives the item under a pointer event, `show` marks
-// it. Arrow keys step through; Enter opens.
-function readable(svg, count, first, { pick, show, clear, open }) {
-  const set = i => { svg.reading = i; show(i); };
-  const reset = () => { svg.reading = null; clear(); };
-  reset();
-  svg.style.cursor = open ? 'pointer' : '';
-  svg.onpointermove = svg.onpointerdown = e => set(pick(e));
-  svg.onpointerleave = svg.onblur = reset;
-  svg.onclick = open ? e => open(pick(e)) : null;
+// Reading a chart: point at it, or tap or drag on a touch screen, and the box
+// below shows that moment. The arrow keys do the same from the keyboard.
+function readable(svg, read, count, first, { pick, show, open, label }) {
+  if (!read.children.length) {
+    read.innerHTML = '<div></div><button class="link" hidden></button>';
+  }
+  const [value, detail] = read.children;
+  detail.hidden = !open;
+  detail.textContent = label || '';
+  svg.setAttribute('aria-valuemin', 0);
+  svg.setAttribute('aria-valuemax', count - 1);
+  const set = i => {
+    i = Math.max(0, Math.min(count - 1, i));
+    if (svg.reading === i) return;
+    svg.reading = i;
+    const text = show(i);
+    if (value.innerHTML !== text) value.innerHTML = text;
+    svg.setAttribute('aria-valuenow', i);
+    svg.setAttribute('aria-valuetext', value.textContent);
+  };
+  const initial = svg.reading ?? first;
+  svg.reading = null;
+  set(initial);
+  detail.onclick = open ? () => open(svg.reading) : null;
+  svg.style.cursor = open ? 'pointer' : 'crosshair';
+  svg.onpointerdown = e => {
+    if (e.pointerType === 'mouse') set(pick(e));
+  };
+  svg.onpointermove = e => {
+    if (e.pointerType === 'mouse' || Math.abs(e.movementX) > Math.abs(e.movementY)) set(pick(e));
+  };
+  svg.onpointerup = e => set(pick(e));
+  // Without a button that acts on the reading, it goes back to where it was.
+  svg.onpointerleave = e => { if (e.pointerType === 'mouse' && !open) set(first); };
+  svg.onclick = open ? e => {
+    if (e.pointerType === 'mouse' || (!e.pointerType && matchMedia('(hover: hover)').matches)) open(pick(e));
+  } : null;
   svg.onkeydown = e => {
-    const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-    if (step) {
+    const keys = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, Home: -count, End: count };
+    if (Object.hasOwn(keys, e.key)) {
       e.preventDefault();
-      set(Math.max(0, Math.min(count - 1, (svg.reading ?? first) + step)));
-    } else if (e.key === 'Enter' && open && svg.reading != null) open(svg.reading);
+      set(svg.reading + keys[e.key]);
+    } else if (e.key === 'Enter' && open) open(svg.reading);
   };
 }
 
 // Quarter hours: the price as bars in the colour of what the battery does,
 // its charge below, and the powers when asked. `shades` are [from, to, label].
-function drawQuarters(svg, read, slots, { now = 0, power, compare, shades = [], idle }) {
+function drawQuarters(svg, read, slots, { now = 0, power, compare, shades = [] }) {
   const width = svg.clientWidth;
   if (!width) return;
   const small = width < 600, L = 46, R = width - 4;
   const first = slots[0].t, last = slots.at(-1).t + QUARTER;
   const x = time => L + (time - first) / (last - first) * (R - L);
   const barWidth = x(first + QUARTER) - L;
-  const priceHeight = small ? 150 : 200, socHeight = 90, powerHeight = small ? 130 : 160, gap = 34, top = 22;
+  const priceHeight = small ? 114 : 150, socHeight = small ? 62 : 76, powerHeight = small ? 108 : 130, gap = 34, top = 22;
   let y = top, out = '';
   const grid = (at, text) =>
     `<line x1="${L}" x2="${R}" y1="${at}" y2="${at}" stroke="var(--line)"/><text x="${L - 8}" y="${at + 4}" text-anchor="end">${text}</text>`;
@@ -161,19 +189,26 @@ function drawQuarters(svg, read, slots, { now = 0, power, compare, shades = [], 
   const high = Math.max(0.1, ...prices) * 1.04, low = Math.min(0, ...prices) * 1.04;
   const priceY = v => y + priceHeight - (v - low) / (high - low) * priceHeight;
   // "now" near the left edge would run into the unit.
-  const unitRight = now > first && x(now) - L < 100;
+  const unitRight = now >= first && x(now) - L < 100;
   out += `<text class="pl" x="${unitRight ? R : L}" y="12" text-anchor="${unitRight ? 'end' : 'start'}">${t('chart_price')}</text>`;
   const scale = ticks(low, high, 4);
   for (const v of scale.values) out += grid(priceY(v), tickText(v, scale.digits));
   const between = barWidth > 4 ? 1.2 : barWidth > 2.4 ? 0.5 : 0;
+  // During a manual override there is a price, but no applicable plan.
+  if (slots.some(s => s.faded)) out += `<defs><pattern id="manual-price" width="5" height="5" patternUnits="userSpaceOnUse">
+    <path d="M0 5L5 0" stroke="var(--mut)" stroke-width="2"/></pattern></defs>`;
   for (const s of slots) {
     if (s.buy == null) continue;
     const from = priceY(Math.max(s.buy, 0)), to = priceY(Math.min(s.buy, 0));
-    out += `<rect x="${x(s.t)}" y="${from}" width="${Math.max(barWidth - between, 0.8)}" height="${Math.max(to - from, 1)}" fill="var(--${action(s.battery)})" opacity="${s.faded ? 0.2 : s.estimated ? 0.45 : 1}"/>`;
+    const fill = s.faded ? 'url(#manual-price)' : `var(--${action(s.battery)})`;
+    out += `<rect x="${x(s.t)}" y="${from}" width="${Math.max(barWidth - between, 0.8)}" height="${Math.max(to - from, 1)}" fill="${fill}" opacity="${s.estimated ? 0.45 : 1}"/>`;
   }
-  if (sellsForLess(slots)) out += path(s => s.sell, priceY, 'stroke="var(--ink)" stroke-width="1.5"', true);
+  if (slots.some(separatePrice)) out += path(s => s.sell, priceY, 'stroke="var(--ink)" stroke-width="1.5"', true);
   const estimated = slots.find(s => s.estimated);
-  if (estimated && !small) out += `<text x="${x(estimated.t) + 4}" y="12">${t('chart_expected_price')}</text>`;
+  if (estimated) {
+    const at = x(estimated.t);
+    out += `<line x1="${at}" x2="${at}" y1="${top - 4}" y2="${y + priceHeight}" stroke="var(--ink)" stroke-width="2" stroke-dasharray="3 3"/>`;
+  }
   y += priceHeight + gap;
 
   const socY = v => y + socHeight - v / 100 * socHeight;
@@ -189,8 +224,8 @@ function drawQuarters(svg, read, slots, { now = 0, power, compare, shades = [], 
     run = [];
   };
   slots.forEach((s, i) => {
-    if (s.faded || gapBefore(i)) area();
-    if (!s.faded) run.push(s);
+    if (s.faded || s.soc == null || gapBefore(i)) area();
+    if (!s.faded && s.soc != null) run.push(s);
   });
   area();
   y += socHeight;
@@ -201,28 +236,29 @@ function drawQuarters(svg, read, slots, { now = 0, power, compare, shades = [], 
     const top = Math.max(1, ...values), bottom = Math.min(0, ...values);
     const powerY = v => y + powerHeight - (v - bottom) / (top - bottom) * powerHeight;
     const scale = ticks(bottom, top, 4);
-    out += `<text class="pl" x="${L}" y="${y - 10}">kW</text>`;
+    out += `<text class="pl" x="${L}" y="${y - 10}">${t('chart_power')}</text>`;
     for (const v of scale.values) out += grid(powerY(v), tickText(v, scale.digits));
     const line = (key, color, dashed) => path(s => s.faded ? null : s[key], powerY,
-      `stroke="var(--${color})" stroke-width="2" ${dashed ? 'stroke-dasharray="4 4" opacity=".75"' : ''}`);
+      `stroke="var(--${color})" stroke-width="2" ${dashed ? 'stroke-dasharray="4 4" opacity=".95"' : ''}`);
     out += line('grid', 'mut') + line('pv', 'sun') + line('house', 'house');
     if (compare) out += line('pv_forecast', 'sun', true) + line('house_forecast', 'house', true);
     y += powerHeight;
   }
 
-  const perLabel = (last - first) / HOUR / (width / 50);
+  const perLabel = (last - first) / HOUR / ((R - L) / 46);
   const every = perLabel > 6 ? 12 : perLabel > 3 ? 6 : 3;
   for (const s of slots) {
     const hour = hourOf(s.t), at = x(s.t);
-    if (!clock(s.t).endsWith(':00') || hour % every || at > R - 16 || at < L + 6) continue;
+    if (!clock(s.t).endsWith(':00') || hour % every || at > R - 18 || at < L) continue;
     out += `<line x1="${at}" x2="${at}" y1="${y}" y2="${y + 5}" stroke="var(--mut)"/><text x="${at}" y="${y + 19}" text-anchor="middle" ${hour ? '' : 'class="pl"'}>${hour ? clock(s.t) : weekday(s.t)}</text>`;
   }
   for (const [from, to, label] of shades) {
     if (to <= first || from >= last) continue;
     const a = x(Math.max(from, first)), b = x(Math.min(to, last));
-    out += `<rect x="${a}" y="${top}" width="${b - a}" height="${y - top}" fill="var(--bad)" opacity=".14"/><text x="${a + 5}" y="${top + 15}" style="fill:var(--bad);font-weight:600">${label}</text>`;
+    const color = now ? 'mut' : 'bad';
+    out += `<rect x="${a}" y="${top}" width="${b - a}" height="${y - top}" fill="var(--${color})" opacity=".18"/><text class="pl" x="${Math.min(a + 5, R - 180)}" y="${top + 15}" style="fill:var(--${color})">${label}</text>`;
   }
-  if (now > first && now < last)
+  if (now >= first && now < last)
     out += `<line x1="${x(now)}" x2="${x(now)}" y1="16" y2="${y}" stroke="var(--ink)" stroke-width="2"/><text class="pl" x="${x(now)}" y="12" text-anchor="middle">${t('chart_now')}</text>`;
   svg.setAttribute('height', y + 24);
   svg.innerHTML = out + `<line class="cur" y1="${top}" y2="${y}" stroke="var(--ink)" stroke-dasharray="3 3" visibility="hidden"/>`;
@@ -230,30 +266,34 @@ function drawQuarters(svg, read, slots, { now = 0, power, compare, shades = [], 
   svg.append(...svg.querySelectorAll('.pl'));
 
   const cursor = svg.querySelector('.cur');
-  readable(svg, slots.length, Math.max(0, slots.findIndex(s => s.t + QUARTER > now)), {
+  const start = now ? slots.findIndex(s => s.t + QUARTER > now) : slots.length - 1;
+  readable(svg, read, slots.length, Math.max(0, start), {
     pick(e) {
       const time = first + (e.clientX - svg.getBoundingClientRect().left - L) / (R - L) * (last - first);
       const i = slots.findIndex(s => s.t + QUARTER > time);
-      return i < 0 ? slots.length - 1 : i;
+      if (i < 0) return slots.length - 1;
+      if (i > 0 && time < slots[i].t && time - slots[i - 1].t - QUARTER < slots[i].t - time) return i - 1;
+      return i;
     },
     show(i) {
       const s = slots[i], does = action(s.battery);
       cursor.setAttribute('x1', x(s.t + QUARTER / 2));
       cursor.setAttribute('x2', x(s.t + QUARTER / 2));
       cursor.setAttribute('visibility', 'visible');
-      const price = s.buy == null ? t('read_no_price') : eur(s.buy, 3);
+      const price = s.buy == null ? t('read_no_price') : t('rate', { price: eur(s.buy, 3) });
       const parts = [s.estimated ? t('read_forecast_price', { price }) : price];
-      if (s.buy != null && Math.abs(s.buy - s.sell) > 0.0005) parts.push(t('read_sell', { price: eur(s.sell, 3) }));
+      if (separatePrice(s)) parts.push(t('read_sell', { price: eur(s.sell, 3) }));
       if (!s.faded) {
         parts.push(does === 'idle' ? t(s.bypass ? 'key_bypass' : 'key_idle') : `${t(ACTION_KEY[does])} ${kw(s.battery)}`);
-        if (s.soc != null) parts.push(t('read_battery', { soc: num(s.soc, 0) }));
-        if (power) parts.push(`${t('key_house')} ${kw(s.house)}`, `${t('key_solar')} ${kw(Math.max(0, s.pv))}`, `${t('key_grid')} ${signed(s.grid)}`);
+        if (s.soc != null) parts.push(t(s.planned ? 'read_battery_end' : 'read_battery', { soc: num(s.soc, 0) }));
+        if (power) {
+          const pair = key => t('key_' + (key === 'pv' ? 'solar' : 'house')) + ' ' + kw(Math.max(0, s[key])) +
+            (compare && s[key + '_forecast'] != null ? ' ' + t('read_expected', { power: kw(s[key + '_forecast']) }) : '');
+          parts.push(pair('house'), pair('pv'), `${t(s.grid < 0 ? 'flow_to_grid' : 'flow_from_grid')} ${kw(s.grid)}`);
+        }
       }
-      read.innerHTML = `${dayClock(s.t)} ` + parts.map(p => `<span>${p}</span>`).join('');
-    },
-    clear() {
-      cursor.setAttribute('visibility', 'hidden');
-      read.innerHTML = idle;
+      const source = now ? t(s.faded ? 'read_manual' : s.planned ? 'read_plan' : 'read_measured') + ' · ' : '';
+      return `<b>${source}${dayClock(s.t)}–${clock(s.t + QUARTER)}</b> ` + parts.map(p => `<span>${p}</span>`).join(' ');
     },
   });
 }
@@ -262,255 +302,372 @@ function drawQuarters(svg, read, slots, { now = 0, power, compare, shades = [], 
 function drawBars(svg, read, bars) {
   const width = svg.clientWidth;
   if (!width) return;
-  const L = 46, R = width - 4, height = width < 600 ? 230 : 300, top = 12, bottom = height - 26;
+  const L = 46, R = width - 4, height = width < 600 ? 222 : 284, top = 24, bottom = height - 46;
   const values = bars.map(b => b.value);
   const high = Math.max(0.5, ...values), low = Math.min(0, ...values);
   const y = v => bottom - (v - low) / (high - low) * (bottom - top);
-  const step = (R - L) / bars.length, gap = Math.max(2, Math.min(step * 0.25, 16));
+  const step = (R - L) / bars.length, gap = Math.min(step * 0.25, 16);
   const scale = ticks(low, high, 4);
   let out = scale.values.map(v =>
     `<line x1="${L}" x2="${R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--${Math.abs(v) < 1e-9 ? 'mut' : 'line'})"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${tickText(v, scale.digits)}</text>`).join('');
   const every = Math.ceil((18 + 7 * Math.max(...bars.map(b => b.label.length))) / step);
   bars.forEach((b, i) => {
     const from = y(Math.max(b.value, 0)), to = y(Math.min(b.value, 0)), at = L + i * step;
-    out += `<rect class="b" x="${at + gap / 2}" y="${from}" width="${step - gap}" height="${Math.max(to - from, 1)}" rx="${Math.min(4, step / 4)}" fill="var(--${b.value < 0 ? 'idle' : METRICS[metric]})"/>`;
-    if ((bars.length - 1 - i) % every === 0) out += `<text x="${at + step / 2}" y="${height - 6}" text-anchor="middle">${b.label}</text>`;
+    out += `<rect class="b" x="${at + gap / 2}" y="${from}" width="${step - gap}" height="${Math.max(to - from, 1)}" rx="${Math.min(4, step / 4)}" fill="var(--${b.value < 0 ? 'loss' : METRICS[metric]})"/>`;
+    const middle = at + step / 2;
+    const value = tickText(b.value, metric === 'saved' ? 2 : 1);
+    if (step > value.length * 7.6) out += `<text class="pl" x="${middle}" y="${b.value < 0 ? to + 16 : from - 8}" text-anchor="middle">${value}</text>`;
+    if ((bars.length - 1 - i) % every === 0) out += `<text x="${Math.min(middle, R - b.label.length * 3.8)}" y="${height - 6}" text-anchor="middle">${b.label}</text>`;
   });
   svg.setAttribute('height', height);
   svg.innerHTML = out;
   const rects = [...svg.querySelectorAll('.b')];
-  readable(svg, bars.length, bars.length, {
+  readable(svg, read, bars.length, bars.length - 1, {
     pick: e => Math.max(0, Math.min(bars.length - 1, Math.floor((e.clientX - svg.getBoundingClientRect().left - L) / step))),
     show(i) {
-      rects.forEach((r, k) => r.setAttribute('opacity', k === i ? 1 : 0.45));
+      rects.forEach((r, k) => r.setAttribute('stroke', k === i ? 'var(--ink)' : 'none'));
       const b = bars[i];
-      read.innerHTML = `${b.name} <span>${metric === 'saved' ? eur(b.value) : kwh(b.value)}</span><span>${t('bar_click')}</span>`;
+      return `<b>${b.name}</b> <span>${metric === 'saved' ? eur(b.value) : kwh(b.value)}</span>`;
     },
-    clear() {
-      rects.forEach(r => r.setAttribute('opacity', 1));
-      read.innerHTML = hint();
-    },
+    label: t(range === 'all' ? 'open_month' : 'open_day'),
     open: i => bars[i].open(),
   });
 }
 
-function clearChart(svg, read, text) {
-  svg.innerHTML = '';
-  svg.setAttribute('height', 0);
-  svg.reading = svg.onpointermove = svg.onpointerdown = svg.onpointerleave = svg.onblur = svg.onclick = svg.onkeydown = null;
-  read.innerHTML = `<span>${text}</span>`;
-}
-
 // ---- Now
 
-// What the plan does from here, with short pauses inside one action joined.
+// Only join consecutive quarters in the same direction. Even a short
+// pause matters when answering "until when?".
 function actions(plan) {
   const runs = [];
   for (const s of plan) {
+    if (s.faded || s.t + QUARTER <= state.now) continue;
     const does = action(s.battery);
-    if (does === 'idle') continue;
-    const energy = Math.abs(s.battery) / 4, last = runs.at(-1);
-    const price = does === 'in' ? s.buy : s.sell;
-    if (last && last.does === does && s.t - last.end <= 1.5 * HOUR) {
-      last.end = s.t + QUARTER;
-      last.energy += energy;
-      last.money += price * energy;
-    } else runs.push({ does, start: s.t, end: s.t + QUARTER, energy, money: price * energy });
+    let run = runs.at(-1);
+    if (!run || run.does !== does || run.end !== s.t) {
+      run = { does, start: s.t, energy: 0, money: 0, estimated: false };
+      runs.push(run);
+    }
+    const energy = Math.abs(s.battery) / 4;
+    run.end = s.t + QUARTER;
+    run.energy += energy;
+    run.money += (does === 'in' ? s.buy : s.sell) * energy;
+    run.estimated ||= s.estimated;
   }
-  return runs.filter(r => r.energy >= 3);
+  return runs;
 }
 
-// The plan as shown: an override holds until midnight, so what was planned
-// until then won't happen.
-const shownPlan = () => {
-  const today = dateOf(state.now);
-  return timeline.plan.map(s => state.override && dateOf(s.t) === today ? { ...s, faded: true } : s);
-};
+// The list joins an action that only pauses for half an hour or less, and
+// says so.
+function periods(plan) {
+  const list = [];
+  const runs = actions(plan);
+  runs.forEach((r, i) => {
+    const last = list.at(-1), next = runs[i + 1];
+    if (r.does === 'idle' && r.end - r.start <= HOUR / 2 && last?.end === r.start && next?.start === r.end && last.does === next.does) {
+      last.pauses.push(r);
+      last.end = r.end;
+    } else if (last?.pauses.at(-1)?.end === r.start) {
+      last.end = r.end;
+      last.energy += r.energy;
+      last.money += r.money;
+      last.estimated ||= r.estimated;
+    } else list.push({ ...r, pauses: [] });
+  });
+  return list;
+}
+
+const cut = () => state.live?.grid_connected === false;
+const off = () => state.control === 'idle' && !state.switched_on;
+const active = () => state.control === 'active' && !!state.live && !cut();
+const auto = () => active() && !state.override;
+const timeRange = (start, end) => dayClock(start) + '–' +
+  (dateOf(start) === dateOf(end - 1) ? clock(end).replace('00:00', '24:00') : endClock(end));
+
+function drawSchedule(plan) {
+  const runs = periods(plan);
+  $('next-title').textContent = t(state.control === 'dry_run' ? 'next_title_dry_run'
+    : !active() ? 'next_inactive' : state.override ? 'next_midnight' : 'next_title');
+  const more = $('expand-plan');
+  const expanded = more.getAttribute('aria-expanded') === 'true';
+  more.hidden = runs.length <= 5;
+  more.textContent = t(expanded ? 'next_less' : 'next_more');
+  $('next').innerHTML = runs.slice(0, expanded ? runs.length : 5).map(r => {
+    const price = r.does === 'idle' ? '' : t('next_amount', {
+      energy: kwh(r.energy), price: eur(r.money / r.energy),
+    });
+    const [pause] = r.pauses;
+    const detail = [
+      r.estimated && price ? t('read_forecast_price', { price }) : price,
+      r.pauses.length > 1 ? t('next_pauses', { count: r.pauses.length })
+        : pause && t('next_pause', { time: `${clock(pause.start)}\u2060–\u2060${clock(pause.end)}` }),
+    ].filter(Boolean).join(' · ');
+    return `<li><i style="background:var(--${r.does})"></i><b>${upper(t(ACTION_KEY[r.does]))}</b>
+      <span>${timeRange(r.start, r.end)}</span>${detail ? `<small>${detail}</small>` : ''}</li>`;
+  }).join('') || `<li class="none">${t('next_none')}</li>`;
+}
 
 function drawNow() {
+  if (!state || offline) return;
   drawStatus();
-  if (!state || !timeline) return;
-  const plan = shownPlan(), chart = $('now-chart'), read = $('now-read');
-  const runs = actions(plan.filter(s => !s.faded));
-  $('next-title').textContent = t(state.control === 'dry_run' ? 'next_title_dry_run' : 'next_title');
-  $('next').innerHTML = runs.slice(0, 5).map(r =>
-    `<li><i style="background:var(--${r.does})"></i><span>${dayClock(r.start)}–${clock(r.end).replace('00:00', '24:00')}</span><b>${t(r.does === 'in' ? 'next_charge' : 'next_discharge')}</b><em>${t('next_amount', { energy: num(r.energy, 0) + ' kWh', price: eur(r.money / r.energy) })}</em></li>`).join('')
-    || `<li class="none">${t('next_none')}</li>`;
-  const facts = [];
-  if (timeline.cheapest_start) facts.push([t('fact_cheapest', { hours: num(timeline.cheapest_hours, timeline.cheapest_hours % 1 ? 1 : 0) }), dayClock(timeline.cheapest_start)]);
-  facts.push([t('fact_month'), eur(timeline.month_saved)]);
-  $('facts').innerHTML = facts.map(([name, value]) => `<p class="fact">${name}<b>${value}</b></p>`).join('');
-  $('now-key').innerHTML = actionKey() + sellKey(plan);
-  if (chart.reading != null) return; // someone is looking at a value
-  if (!plan.length) return clearChart(chart, read, t('plan_empty'));
-  // On a phone: a shorter run-up, and up to tomorrow night.
-  const small = innerWidth < 600, before = plan[0].t - (small ? 3 : 6) * HOUR;
-  const until = addDays(dateOf(state.now), 1);
-  const slots = timeline.past.filter(s => s.t >= before).concat(plan.filter(s => !small || dateOf(s.t) <= until));
-  drawQuarters(chart, read, slots, {
-    now: state.now,
-    power: $('power').checked,
-    shades: state.outage ? [[state.outage.start, state.outage.end, t('outage_shade')]] : [],
-    idle: hint() + ($('power').checked ? `<span class="key">${powerKey()}</span>` : ''),
+  const date = today();
+  const plan = (timeline?.plan ?? []).filter(s => s.t + QUARTER > state.now)
+    .map(s => ({ ...s, planned: true, faded: !!state.override && dateOf(s.t) === date }));
+  $('facts').hidden = !timeline;
+  $('plan').hidden = !plan.length;
+  $('plan-message').hidden = !!plan.length;
+  if (!plan.length) $('plan-message').textContent = t(timeline ? 'plan_empty' : 'failed');
+  if (!timeline) return;
+  const { cheapest_start: start, cheapest_hours: hours, month_saved } = timeline;
+  $('cheap').hidden = !start || !plan.length;
+  if (start) {
+    $('cheap-label').textContent = t('fact_cheapest', { hours: hours.toLocaleString(LOCALE) });
+    $('cheap-time').textContent = timeRange(start, start + hours * HOUR);
+  }
+  $('month-label').textContent = t('fact_month', { month: when(state.now, { month: 'long' }) });
+  $('month-value').textContent = eur(month_saved);
+  if (!plan.length) return;
+  drawSchedule(plan);
+  const chart = $('now-chart'), power = $('power').checked;
+  const small = chart.clientWidth < 600, before = plan[0].t - (small ? 3 : 6) * HOUR;
+  const until = addDays(date, 1);
+  const slots = timeline.past.filter(s => s.t >= before).concat(plan.filter(s => !small || s === plan[0] || dateOf(s.t) <= until));
+  const signature = [slots[0].t, slots.at(-1).t, state.override].join();
+  if (chart.view !== signature) chart.reading = null;
+  chart.view = signature;
+  const estimate = slots.find(s => s.estimated);
+  $('now-key').innerHTML = actionKey() + sellKey(slots) + (power ? powerKey() : '') +
+    (slots.some(s => s.faded) ? `<span><i class="striped"></i>${t('read_manual')}</span>` : '') +
+    (estimate ? `<span>${t('chart_expected_price', { time: dayClock(estimate.t) })}</span>` : '');
+  drawQuarters(chart, $('now-read'), slots, {
+    now: state.now, power,
+    shades: state.outage ? [[state.outage.start, state.outage.end, t('outage_planned')]] : [],
   });
 }
 
 function drawStatus() {
-  const bar = $('bat');
-  if (offline || !state) {
-    if (!offline) return;
-    bar.className = 'bad';
-    $('hero').textContent = t('hero_no_server');
-    $('hero-sub').textContent = t('hero_no_server_sub');
-    $('flow').innerHTML = '';
-    // Who's in control isn't known now.
-    $('control').hidden = true;
-    return;
-  }
-  const { live, soc, control } = state;
+  const { live, soc, control, override, outage } = state;
   const does = live ? action(live.battery) : 'idle';
-  const cut = live && !live.grid_connected;
-  bar.className = !live || cut ? 'bad' : does;
-  bar.style.setProperty('--soc', (soc ?? 0) + '%');
-  $('hero').textContent = !live ? t('hero_no_victron') : cut ? t('hero_power_cut')
-    : t({ in: 'hero_charging', out: 'hero_discharging', idle: 'hero_idle' }[does], { power: kw(live.battery) });
-  $('hero-sub').textContent = !live ? t('hero_no_victron_sub') : cut ? t('hero_power_cut_sub') : untilText(does);
-  $('pct').innerHTML = soc == null ? '' : `${num(soc, 0)}${LANG === 'nl' ? ' ' : ''}%${state.usable == null ? '' : `<small>${t('hero_usable', { energy: num(state.usable, 0) + ' kWh' })}</small>`}`;
+  const bar = $('bat');
+  bar.className = !live || cut() ? 'bad' : does;
+  bar.style.setProperty('--soc', Math.max(0, Math.min(100, soc ?? 0)) + '%');
+  const title = !live ? t('hero_no_victron') : cut() ? t('hero_power_cut')
+    : t({ in: 'hero_charging', out: 'hero_discharging', idle: 'hero_idle' }[does], { power: `<span>${kw(live.battery)}</span>` });
+  $('hero').innerHTML = title;
+  $('hero-sub').textContent = !live ? t('hero_no_victron_sub') : cut()
+    ? (does === 'idle' ? t('hero_power_cut_sub') : t('cut_power', { action: t(ACTION_KEY[does]), power: kw(live.battery) }))
+    : untilText(does);
+  // When the GX goes offline, soc can be the starting value of an old plan.
+  $('charge').hidden = !live || soc == null;
+  $('pct').textContent = soc == null ? '' : percent(soc);
+  $('usable').textContent = state.usable == null ? '' : t('hero_usable', { energy: num(state.usable, 0) + ' kWh' });
   const flows = [];
   if (live) {
     flows.push([t('flow_house'), kw(live.house)], [t('flow_solar'), kw(Math.max(0, live.pv))]);
-    if (!cut) flows.push([t(live.grid < 0 ? 'flow_to_grid' : 'flow_from_grid'), kw(live.grid)]);
+    if (!cut()) flows.push([t(live.grid < 0 ? 'flow_to_grid' : 'flow_from_grid'), kw(live.grid)]);
   }
-  if (state.buy != null) {
+  if (state.buy != null && !cut()) {
     flows.push([t('flow_price'), eur(state.buy)]);
-    if (Math.abs(state.buy - state.sell) > 0.0005) flows.push([t('flow_sell_price'), eur(state.sell)]);
+    if (separatePrice(state)) flows.push([t('flow_sell_price'), eur(state.sell)]);
   }
+  $('flow').hidden = !flows.length;
   $('flow').innerHTML = flows.map(([name, value]) => `<div><dt>${name}</dt><dd>${value}</dd></div>`).join('');
 
-  const off = control === 'idle' && !state.switched_on;
-  const manual = control === 'active' && state.override;
-  const mark = control === 'dry_run' || off ? 'off' : control === 'idle' ? 'paused' : manual ? 'manual' : 'auto';
+  const dry = control === 'dry_run', manual = active() && override;
+  const mark = dry || off() ? 'off' : !active() ? 'paused' : manual ? 'manual' : 'auto';
   $('control').hidden = false;
   $('mark').innerHTML = ICONS[mark];
   $('mark').setAttribute('class', 'icon ' + mark);
-  // Only when it changes: a screen reader reads out every new text.
-  const status = control === 'dry_run' ? t('control_dry_run') : off ? t('control_off')
-    : control === 'idle' ? t('control_paused')
-    : manual ? t('control_manual', { mode: lower(t('mode_' + state.override)) })
-    : t('control_auto');
+  const status = dry ? t('control_dry_run') : off() ? t('control_off')
+    : !active() ? t('control_paused')
+    : manual ? t('control_manual', { mode: lower(t('mode_' + override)) }) : t('control_auto');
   if ($('mst').textContent !== status) $('mst').textContent = status;
-  const note = manual ? t('control_until_midnight') : mark === 'paused' && state.why ? upper(state.why) : '';
-  $('control-note').hidden = !note;
-  $('control-note').textContent = note;
-  $('control-on').hidden = !off;
-  $('manual-stop').hidden = !state.override || control === 'dry_run' || off;
-  $('manual').hidden = control !== 'active';
+  const reasons = [];
+  if (manual) reasons.push(t('control_until_midnight'));
+  if (mark === 'paused' && state.why) reasons.push(upper(state.why));
+  if (!live) reasons.push(t('sys_no_data_help'));
+  if (dry) reasons.push(t('control_plan_only'));
+  $('control-note').hidden = !reasons.length && mark !== 'paused';
+  $('control-note').firstElementChild.textContent = reasons.join(' · ');
+  $('control-note').lastElementChild.hidden = !!manual;
+  $('control-on').hidden = !off();
+  $('manual-stop').hidden = !override || dry || off();
+  $('manual').hidden = !active();
   $('manual').lastElementChild.textContent = t(manual ? 'manual_change' : 'manual_open');
-  $('outage').lastElementChild.textContent = t(state.outage ? 'outage_change' : 'outage_open');
+  $('outage').lastElementChild.textContent = t(outage ? 'outage_change' : 'outage_open');
 
-  const problem = failed ? t('failed') : state.problem;
-  $('problem').hidden = !problem;
-  $('problem').textContent = problem ?? '';
+  drawProblem($('problem'));
   $('setpoint').hidden = state.stale_setpoint == null;
-  if (state.stale_setpoint != null) $('setpoint').textContent = t('setpoint_warning', { power: num(state.stale_setpoint, 0) + ' W' });
-  $('outage-note').hidden = !state.outage;
-  if (state.outage) {
-    const { start, end, soc } = state.outage;
-    $('outage-when').textContent = t('outage_when', { start: dayClock(start), end: dateOf(start) === dateOf(end) ? clock(end) : dayClock(end) });
-    $('outage-soc').hidden = soc == null;
+  if (state.stale_setpoint != null) $('setpoint').textContent = setpointWarning();
+  $('outage-note').hidden = !outage;
+  if (outage) {
+    const { start, end, soc } = outage;
+    $('outage-when').textContent = t('outage_when', {
+      start: shortDate(dateOf(start)) + ' ' + clock(start),
+      end: dateOf(start) === dateOf(end) ? clock(end) : shortDate(dateOf(end)) + ' ' + clock(end),
+    });
+    $('outage-soc').hidden = soc == null || !auto() || start < state.now;
     if (soc != null) $('outage-soc').textContent = t('outage_soc', { soc: num(soc, 0) });
   }
 }
 
-// Until when it goes on like this, if the plan says so and is followed.
+const setpointWarning = () => t('setpoint_warning', { power: num(state.stale_setpoint, 0) + ' W' });
+
+function drawProblem(element) {
+  const message = [failed && t('failed'), state.problem].filter(Boolean).join(' ');
+  element.hidden = !message;
+  if (element.textContent !== message) element.textContent = message;
+}
+
 function untilText(does) {
-  const bypass = does === 'idle' && state.live.bypass;
-  const unknown = bypass ? t('hero_bypass') : '';
-  if (state.control !== 'active' || state.override) return unknown;
-  const next = actions(timeline?.plan ?? [])[0];
-  if (!next) return unknown;
-  const going = next.start <= state.now;
-  if (does === 'idle' ? going : !going || next.does !== does) return unknown;
-  const time = going ? next.end : next.start;
-  return t(bypass ? 'hero_bypass_until' : 'hero_until', { time: dateOf(time) === dateOf(state.now) ? clock(time) : dayClock(time) });
+  const fallback = does === 'idle' && state.live.bypass ? t('hero_bypass') : '';
+  if (!auto() || !timeline) return fallback;
+  const [current, next] = actions(timeline.plan);
+  if (!current || current.start > state.now) return fallback;
+  if (current.does !== does) return t('plan_now', { action: t(ACTION_KEY[current.does]) });
+  if (!next || next.start !== current.end) return fallback;
+  const time = dateOf(next.start) === today() ? clock(next.start) : dayClock(next.start);
+  return t('hero_next', { time, action: t(ACTION_KEY[next.does]) });
 }
 
 // ---- History
 
 const today = () => dateOf(state.now);
-const show = (nextRange, nextEnd) => {
+const monthText = date => dateText(date, { month: 'long', year: 'numeric' });
+const dayText = date => dateText(date, { weekday: 'short', day: 'numeric', month: 'short' });
+const monthStart = date => date.slice(0, 7) + '-01';
+const moveMonth = (date, direction) => monthStart(addDays(monthStart(date), direction > 0 ? 31 : -1));
+let historyRequest = 0, historyError = false;
+
+function show(nextRange, nextEnd, drill = false) {
+  if (drill) parents.push({ range, end, label: $('per').textContent, reading: $('history-chart').reading });
   range = nextRange;
-  end = nextEnd && nextEnd < today() ? nextEnd : null;
+  end = nextEnd;
+  $('history-chart').reading = null;
   loadHistory();
-};
+  if (drill) {
+    scrollTo(0, 0);
+    $('back-period').focus({ preventScroll: true });
+  }
+}
 
 async function loadHistory() {
-  if (!state) return;
+  if (!state || offline) return;
+  const request = ++historyRequest;
+  const key = [range, end].join();
+  const byDay = range === 'day';
+  historyError = false;
+  if ($('history').period !== key) {
+    $('history').period = key;
+    $('history-chart').reading = null;
+    $('history-plot').hidden = $('tot').hidden = $('how').hidden = true;
+    $('history-message').hidden = false;
+    $('history-message').textContent = t('hero_loading');
+  }
+  drawPeriod();
   try {
-    if (range === 'day') {
-      const asked = end, loaded = await get('api/history' + (asked ? `?day=${asked}` : ''));
-      if (range !== 'day' || end !== asked) return; // moved on meanwhile
-      quarters = loaded;
-    }
-    days = await get('api/days');
+    const [records, detail] = await Promise.all([
+      get('api/days'),
+      byDay ? get('api/history' + (end ? `?day=${end}` : '')) : null,
+    ]);
+    if (request !== historyRequest || offline) return;
+    days = records;
+    quarters = detail;
   } catch (error) {
+    if (request !== historyRequest) return;
     console.error(error);
-    return clearChart($('history-chart'), $('history-read'), t('failed'));
+    historyError = true;
   }
   drawHistory();
 }
 
-function drawHistory() {
-  $('range').innerHTML = ['day', 'week', 'month', 'all'].map(r =>
-    `<button data-range="${r}" aria-pressed="${r === range}">${t('range_' + r)}</button>`).join('');
-  if (!days) return;
-  const chart = $('history-chart'), read = $('history-read'), byDay = range === 'day';
-  const first = days[0]?.date ?? today(), last = end ?? today();
-  let shown = [], totals, label, from;
-  if (byDay) {
-    if (!quarters) return;
-    totals = quarters.totals;
-    label = end ? dateText(end, { weekday: 'short', day: 'numeric', month: 'short' }) : t('period_last_day');
+function drawPeriod() {
+  const last = end ?? today(), first = days?.[0]?.date;
+  let label, from;
+  if (range === 'day') {
+    from = last;
+    label = end ? dayText(end) : t('period_last_day');
+  } else if (range === 'all') {
+    label = first ? t('period_since', { date: dateText(first, { day: 'numeric', month: 'short', year: 'numeric' }) }) : t('range_all');
+  } else if (range === 'calendar') {
+    from = monthStart(last);
+    label = monthText(last);
   } else {
-    from = range === 'all' ? first : addDays(last, 1 - RANGE_DAYS[range]);
-    shown = days.filter(d => d.date >= from && d.date <= last);
-    totals = Object.fromEntries(Object.keys(METRICS).map(m => [m, shown.reduce((sum, d) => sum + d[m], 0)]));
-    label = range === 'all' ? t('period_since', { date: shortDate(first) }) : `${shortDate(from)} – ${shortDate(last)}`;
+    from = addDays(last, 1 - RANGE_DAYS[range]);
+    label = `${shortDate(from)} – ${shortDate(last)}`;
   }
-  $('per').textContent = label;
-  $('later').disabled = !end || range === 'all';
-  $('earlier').disabled = range === 'all' || (byDay ? !!end && end <= first : from <= first);
-  $('tot').className = byDay ? 'day' : '';
-  $('tot').innerHTML = Object.keys(METRICS).map(m =>
-    `<button data-metric="${m}" ${byDay ? 'tabindex="-1"' : `aria-pressed="${m === metric}"`}>${t('total_' + m)}<b>${m === 'saved' ? eur(totals[m]) : kwh(totals[m])}</b></button>`).join('');
-  $('history-title').textContent = byDay ? t('day_title') : t(range === 'all' ? 'per_month' : 'per_day', { what: t('total_' + metric) });
-  $('compare-label').hidden = $('history-key').hidden = !byDay;
-  if (chart.reading != null && chart.view === `${range} ${end} ${metric}`) return;
-  chart.view = `${range} ${end} ${metric}`;
+  for (const button of $('range').children) {
+    button.setAttribute('aria-pressed', button.dataset.range === range && !(range === 'day' && end));
+  }
+  const parent = parents.at(-1);
+  $('back-period').hidden = !parent;
+  if (parent) $('back-period').textContent = t('back_to', { period: parent.label });
+  if ($('per').textContent !== label) $('per').textContent = label;
+  const rolling = range === 'day' && !end;
+  $('earlier').hidden = $('later').hidden = range === 'all';
+  $('earlier').disabled = !first || from <= first;
+  $('later').disabled = !end || (range === 'calendar' ? monthStart(last) >= monthStart(today()) : last >= today());
+  $('earlier').classList.toggle('wide', rolling);
+  $('earlier').textContent = rolling ? '‹ ' + t('yesterday') : '‹';
+  $('earlier').setAttribute('aria-label', t(rolling ? 'yesterday' : 'earlier'));
+}
 
+function drawHistory() {
+  if (!state || offline) return;
+  drawPeriod();
+  const chart = $('history-chart'), read = $('history-read'), byDay = range === 'day';
+  const last = end ?? today();
+  let shown = [], totals;
+  if (byDay) {
+    totals = quarters?.totals;
+  } else if (days) {
+    if (range === 'calendar') shown = days.filter(d => monthStart(d.date) === monthStart(last));
+    else if (range === 'all') shown = days;
+    else {
+      const from = addDays(last, 1 - RANGE_DAYS[range]);
+      shown = days.filter(d => d.date >= from && d.date <= last);
+    }
+    totals = Object.fromEntries(Object.keys(METRICS).map(m => [m, shown.reduce((sum, d) => sum + d[m], 0)]));
+  }
+  const empty = historyError || !(byDay ? quarters?.slots.length : shown.length);
+  $('history-message').hidden = !empty;
+  $('history-plot').hidden = $('tot').hidden = $('how').hidden = empty;
+  if (empty) {
+    $('history-message').textContent = t(historyError ? 'failed' : 'history_empty');
+    return;
+  }
+  $('tot').className = byDay ? 'day' : '';
+  const focus = document.activeElement.dataset.metric;
+  $('tot').innerHTML = Object.keys(METRICS).map(m => {
+    const text = `<span>${t('total_' + m)}</span><b>${m === 'saved' ? eur(totals[m]) : kwh(totals[m])}</b>`;
+    return byDay ? `<div>${text}</div>` : `<button data-metric="${m}" aria-pressed="${m === metric}">${text}</button>`;
+  }).join('');
+  if (focus) $('tot').querySelector('[data-metric="' + focus + '"]')?.focus({ preventScroll: true });
+  const title = byDay ? t('day_title') : t(range === 'all' ? 'per_month' : 'per_day',
+    { what: t('total_' + metric), unit: metric === 'saved' ? '€' : 'kWh' });
+  $('history-title').textContent = title;
+  chart.setAttribute('aria-label', title);
+  $('compare-label').hidden = $('history-key').hidden = !byDay;
   if (byDay) {
     const slots = quarters.slots, compare = $('compare').checked;
     $('history-key').innerHTML = actionKey() + sellKey(slots) + powerKey() + (compare ? `<span>${t('key_forecast')}</span>` : '');
-    if (!slots.length) return clearChart(chart, read, t('history_empty'));
-    return drawQuarters(chart, read, slots, { power: true, compare, shades: powerCuts(slots), idle: hint() });
+    return drawQuarters(chart, read, slots, { power: true, compare, shades: powerCuts(slots) });
   }
-  if (!shown.length) return clearChart(chart, read, t('history_empty'));
   if (range === 'all') {
     const months = {};
-    for (const d of shown) (months[d.date.slice(0, 7)] ??= []).push(d);
+    for (const d of shown) (months[monthStart(d.date)] ??= []).push(d);
     return drawBars(chart, read, Object.entries(months).map(([month, list]) => ({
-      label: dateText(month + '-15', { month: Object.keys(months).length > 5 ? 'short' : 'long' }),
-      name: dateText(month + '-15', { month: 'long', year: 'numeric' }),
+      label: dateText(month, { month: 'short', ...(month.endsWith('-01-01') ? { year: '2-digit' } : {}) }),
+      name: monthText(month),
       value: list.reduce((sum, d) => sum + d[metric], 0),
-      open: () => show('month', list.at(-1).date),
+      open: () => show('calendar', month, true),
     })));
   }
   drawBars(chart, read, shown.map(d => ({
     label: range === 'week' ? dateText(d.date, { weekday: 'short' }) : shortDate(d.date),
-    name: dateText(d.date, { weekday: 'short', day: 'numeric', month: 'short' }),
+    name: dayText(d.date),
     value: d[metric],
-    // Today so far is in the last 24 hours.
-    open: () => show('day', d.date),
+    open: () => show('day', d.date, true),
   })));
 }
 
@@ -528,57 +685,85 @@ function powerCuts(slots) {
 const OK = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12.5l5 5L20 6.5"/></svg>';
 const WARN = '<svg class="warn" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 4v10M12 19.5v.1"/></svg>';
 
+let systemRequest = 0;
 async function loadSystem() {
+  const request = ++systemRequest;
   try {
-    system = await get('api/system');
+    const data = await get('api/system');
+    if (request !== systemRequest || offline) return;
+    system = data;
   } catch (error) {
-    return console.error(error);
+    if (request !== systemRequest) return;
+    console.error(error);
+    system = null;
+    $('sys-title').textContent = t('failed');
+    $('sys-rows').replaceChildren();
+    $('sys-problem').hidden = true;
+    return;
   }
   drawSystem();
 }
 
 function drawSystem() {
-  if (!system || !state) return;
-  const open = new Set([...document.querySelectorAll('#sys-rows details[open]')].map(d => d.dataset.row));
-  let attention = !!state.problem;
-  const row = (name, good, value, lines) => {
-    attention ||= !good;
+  const focus = document.activeElement;
+  const focusedRow = focus.closest('details')?.dataset.row;
+  const rows = [], alerts = [];
+  const row = (name, good, value, lines, neutral = false) => {
+    const old = $('sys-rows').querySelector(`[data-row="${name}"]`);
+    const open = old?.open || (!good && !old?.classList.contains('issue'));
     const body = lines.filter(Boolean).map(line => line.startsWith('<') ? line : `<p>${line}</p>`).join('');
-    return `<details data-row="${name}" ${open.has(name) ? 'open' : ''}><summary>${good ? OK : WARN}${t('sys_' + name)}<span>${value}</span></summary><div class="lines">${body}</div></details>`;
+    const icon = neutral ? `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24">${ICONS.off}</svg>` : good ? OK : WARN;
+    const summary = `${icon}<b>${t('sys_' + name)}</b><span>${value}</span>`;
+    (good ? rows : alerts).push(body
+      ? `<details data-row="${name}" class="${good ? '' : 'issue'}" ${open ? 'open' : ''}><summary>${summary}</summary><div class="lines">${body}</div></details>`
+      : `<div class="plain ${good ? '' : 'issue'}">${summary}</div>`);
   };
   const { battery, warnings, prices, weather, models, sensors, week } = system;
-  const rows = [row('victron', system.live && !warnings.length, t(system.live ? 'sys_live' : 'sys_no_data'), [
-    !system.live && t('sys_no_data_help'),
+  const live = !!state.live && system.live, dry = state.control === 'dry_run';
+  row('victron', live && !warnings.length && !cut(), t(!live ? 'sys_no_data' : cut() ? 'hero_power_cut' : 'sys_live'), [
+    !live && t('sys_no_data_help'),
+    cut() && t('hero_power_cut_sub'),
     ...warnings.map(esc),
     battery && t('sys_battery', { capacity: kwh(battery.capacity), reserve: num(battery.reserve, 0) }),
     battery && t('sys_power', { charge: kw(battery.charge), discharge: kw(battery.discharge) }),
-  ])];
-  const off = state.control === 'idle' && !state.switched_on;
-  rows.push(row('control', state.control !== 'idle' || off,
-    t(state.control === 'dry_run' ? 'sys_dry_run' : off ? 'sys_off' : state.control === 'idle' ? 'sys_paused' : 'sys_on'),
-    state.control === 'dry_run' ? [t('sys_dry_run_help')] : [
-      !off && state.control === 'idle' && esc(state.why ?? ''),
-      `<button class="btn" id="control-switch" data-on="${off}">${t(off ? 'control_turn_on' : 'control_turn_off')}</button>`,
-    ]));
-  rows.push(row('prices', !!prices.until, prices.until ? t('sys_prices_until', { time: endClock(prices.until) }) : t('sys_prices_none'),
-    [prices.checked && t('sys_checked', { time: clock(prices.checked) })]));
-  if (weather.updated) rows.push(row('weather', true, t('sys_updated', { time: clock(weather.updated) }), [
+  ]);
+  const paused = !dry && !off() && !active();
+  row('control', !paused && state.stale_setpoint == null,
+    t(dry ? 'sys_dry_run' : off() ? 'sys_off' : paused ? 'sys_paused' : state.override ? 'sys_manual' : 'sys_on'),
+    dry ? [t('sys_dry_run_help')] : [
+      paused && esc(upper(state.why ?? '')),
+      state.stale_setpoint != null && setpointWarning(),
+      `<button class="btn" aria-haspopup="dialog" id="control-switch" data-on="${off()}">${t(off() ? 'control_turn_on' : 'control_turn_off')}</button>`,
+    ], (off() || dry) && state.stale_setpoint == null);
+  const known = prices.until > state.now;
+  row('prices', known, known ? t('sys_prices_until', { time: endClock(prices.until) }) : t('sys_prices_none'),
+    [prices.checked && t('sys_checked', { time: dayClock(prices.checked) })]);
+  if (weather.updated) row('weather', true, dayClock(weather.updated), [
     weather.station?.temperature != null ? t('sys_station', { temperature: num(weather.station.temperature) + ' °C' }) : t('sys_no_station'),
-  ]));
-  rows.push(row('models', true, t('sys_models_use', { count: models.filter(m => m.better != null).length, total: models.length }), [
+  ]);
+  row('models', true, t('sys_models_use', { count: models.filter(m => m.better != null).length, total: models.length }), [
     t('sys_models_help'),
     ...models.map(m => `<div class="m">${t('model_' + m.name)}<div><i style="width:${Math.max(0, m.better ?? 0)}%"></i></div><span>${m.better == null ? t('sys_learning') : num(m.better, 0) + ' %'}</span></div>`),
-  ]));
+  ]);
   if (sensors.length) {
     const missing = sensors.filter(s => s.since == null).length;
-    rows.push(row('sensors', !missing, missing ? t('sys_sensors_missing', { count: missing }) : t('sys_sensors_count', { count: sensors.length }),
-      sensors.map(s => `${esc(s.entity)}: ${s.since == null ? t('sys_sensor_none') : t('sys_sensor_since', { date: when(s.since, { day: 'numeric', month: 'short', year: 'numeric' }) })}`)));
+    row('sensors', !missing, missing ? t('sys_sensors_missing', { count: missing }) : t('sys_sensors_count', { count: sensors.length }),
+      sensors.slice().sort((a, b) => (a.since != null) - (b.since != null)).map(s => {
+        const name = TEXT['sensor_' + s.role] ? t('sensor_' + s.role) : esc(s.role);
+        const since = s.since == null ? t('sys_sensor_none') : t('sys_sensor_since', { date: when(s.since, { day: 'numeric', month: 'short', year: 'numeric' }) });
+        return `<p class="sensor"><b>${name}</b> · ${since}<small>${esc(s.entity)}</small></p>`;
+      }));
   }
-  if (week && week.possible > 0) rows.push(row('week', true, t('sys_week_share', { share: num(Math.max(0, week.saved / week.possible * 100), 0) }),
-    [t('sys_week_help', { saved: eur(week.saved), possible: eur(week.possible) })]));
-  $('sys-title').textContent = t(attention ? 'system_attention' : 'system_ok');
-  $('sys-rows').innerHTML = (state.problem ? `<p class="note bad">${esc(state.problem)}</p>` : '') + rows.join('');
-  $('sys-foot').textContent = `${t('sys_debug_help')} ${t('sys_version', { version: document.documentElement.dataset.version })}`;
+  if (week && week.possible > 0) row('week', true, t('sys_week_share', { share: num(week.saved / week.possible * 100, 0) }),
+    [t('sys_week_help', { saved: eur(week.saved), possible: eur(week.possible) })]);
+  drawProblem($('sys-problem'));
+  const title = t(!$('sys-problem').hidden || alerts.length ? 'system_attention' : dry ? 'control_dry_run' : off() ? 'control_off' : 'system_ok');
+  if ($('sys-title').textContent !== title) $('sys-title').textContent = title;
+  $('sys-rows').innerHTML = alerts.concat(rows).join('');
+  if (focusedRow) {
+    const target = focus.id === 'control-switch' ? $('control-switch') : $('sys-rows').querySelector(`[data-row="${focusedRow}"] summary`);
+    target?.focus({ preventScroll: true });
+  }
 }
 
 // ---- Views and refreshing
@@ -587,33 +772,53 @@ const VIEWS = ['now', 'history', 'system'];
 const view = () => VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'now';
 function showView() {
   const current = view();
-  for (const v of VIEWS) $(v).hidden = v !== current;
+  $('offline').hidden = !offline;
+  for (const v of VIEWS) $(v).hidden = offline || v !== current;
   for (const a of document.querySelectorAll('nav a'))
     a.hash === '#' + current ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
-  ({ now: drawNow, history: loadHistory, system: loadSystem })[current]();
+  if (offline || !state) return;
+  return ({ now: drawNow, history: loadHistory, system: loadSystem })[current]();
 }
 
-let drawnFor = null;
-async function refresh() {
+let drawnFor = null, refreshRequest = 0;
+async function refresh(force = false) {
+  const request = ++refreshRequest;
   try {
-    state = await get('api/state');
+    const data = await get('api/state');
+    if (request !== refreshRequest) return;
+    state = data;
     zone = state.tz ?? zone;
     offline = false;
   } catch (error) {
+    if (request !== refreshRequest) return;
     console.error(error);
     offline = true;
-    return drawStatus();
+    drawnFor = null;
+    for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close('cancel');
+    openChoices(false);
+    return showView();
   }
-  // The rest changes with the plan and every quarter hour.
-  const made = [state.planned_at, Math.floor(state.now / QUARTER), state.override, state.outage?.start, state.outage?.end].join();
-  if (made === drawnFor) return drawStatus();
+  const made = [state.planned_at, Math.floor(state.now / QUARTER), state.override, state.outage?.start,
+    state.outage?.end, state.control, state.switched_on, state.why, state.problem, state.live?.grid_connected,
+    state.stale_setpoint].join();
+  if (!force && made === drawnFor) {
+    if (view() === 'now') drawStatus();
+    if (view() === 'system' && !system) await loadSystem();
+    if (view() === 'history' && historyError) await loadHistory();
+    return;
+  }
+  drawnFor = null;
   try {
-    timeline = await get('api/timeline');
+    const data = await get('api/timeline');
+    if (request !== refreshRequest) return;
+    timeline = data;
     drawnFor = made;
   } catch (error) {
+    if (request !== refreshRequest) return;
     console.error(error);
+    timeline = null;
   }
-  showView();
+  await showView();
 }
 
 // One at a time, and only while someone can see it.
@@ -627,17 +832,31 @@ let width = innerWidth;
 addEventListener('resize', () => {
   if (innerWidth === width) return;
   width = innerWidth;
-  ({ now: drawNow, history: drawHistory, system: () => {} })[view()]();
+  if (view() === 'now') drawNow();
+  if (view() === 'history' && !$('history-plot').hidden) drawHistory();
 });
 
+$('retry').onclick = () => refresh(true);
+$('sys-foot').textContent = `${t('sys_debug_help')} ${t('sys_version', { version: document.documentElement.dataset.version })}`;
+$('expand-plan').onclick = e => {
+  const button = e.currentTarget;
+  button.setAttribute('aria-expanded', button.getAttribute('aria-expanded') !== 'true');
+  drawNow();
+};
+$('month').onclick = () => {
+  parents = [];
+  metric = 'saved';
+  range = 'calendar';
+  end = monthStart(today());
+};
 $('power').onchange = drawNow;
 $('compare').onchange = drawHistory;
 // The rare interventions, behind "Options".
-for (const [id, icon] of [['manual', 'manual'], ['outage', 'outage'], ['outage-note', 'outage']])
+for (const [id, icon] of [['manual', 'manual'], ['outage', 'outage']])
   $(id).querySelector('svg').innerHTML = ICONS[icon];
 const openChoices = open => {
   $('choices').hidden = !open;
-  $('toggle').ariaExpanded = String(open);
+  $('toggle').setAttribute('aria-expanded', open);
 };
 $('toggle').onclick = () => openChoices($('choices').hidden);
 for (const event of ['click', 'focusin'])
@@ -649,8 +868,8 @@ $('picker').onkeydown = e => {
 };
 // Closing a dialog gives the focus back to the row, not to a hidden button.
 const openDialog = id => {
+  if (!$('choices').hidden) $('toggle').focus();
   openChoices(false);
-  $('toggle').focus();
   $(id).returnValue = '';
   $(id).showModal();
 };
@@ -677,7 +896,8 @@ $('manual-dialog').onclose = () => {
 };
 $('outage-hours').innerHTML = [1, 2, 4, 8, 12, 24, 48].map(h =>
   `<option value="${h}">${t('outage_hours', { hours: h })}</option>`).join('');
-$('outage').onclick = () => {
+$('outage-edit').onclick = $('outage').onclick = () => {
+  $('outage-intro').textContent = t(auto() ? 'outage_intro' : 'outage_inactive');
   const { start, end } = state.outage ?? {};
   $('outage-title').textContent = t(start ? 'outage_change' : 'outage_title');
   $('outage-start').value = start ? `${dateOf(start)}T${clock(start)}` : addDays(today(), 1) + 'T08:00';
@@ -689,28 +909,41 @@ $('outage-dialog').onclose = () => {
     post('api/outage', { expected: 'on', start: $('outage-start').value, hours: $('outage-hours').value });
 };
 $('outage-clear').onclick = () => confirmed('outage_clear_title', 'outage_clear', () => post('api/outage', { expected: 'off' }));
-$('range').onclick = e => { const r = e.target.dataset.range; if (r) show(r, null); };
+$('range').innerHTML = ['day', 'week', 'month', 'all'].map(r =>
+  `<button data-range="${r}">${t('range_' + r)}</button>`).join('');
+$('range').onclick = e => {
+  const r = e.target.dataset.range;
+  if (!r) return;
+  parents = [];
+  show(r, null);
+};
+$('back-period').onclick = async () => {
+  const parent = parents.pop();
+  range = parent.range;
+  end = parent.end;
+  const request = loadHistory();
+  $('history-chart').reading = parent.reading;
+  await request;
+  if (!$('history-plot').hidden) $('history-chart').focus();
+};
 $('tot').onclick = e => {
   const button = e.target.closest('[data-metric]');
   if (button && range !== 'day') { metric = button.dataset.metric; drawHistory(); }
 };
 const step = direction => {
+  if (range === 'calendar') return show(range, moveMonth(end, direction));
   const size = range === 'day' ? 1 : RANGE_DAYS[range];
-  show(range, addDays(end ?? today(), direction * size));
+  const date = addDays(end ?? today(), direction * size);
+  show(range, range !== 'day' && date >= today() ? null : date);
 };
 $('earlier').onclick = () => step(-1);
 $('later').onclick = () => step(1);
-$('sys-rows').onclick = async e => {
+$('sys-rows').onclick = e => {
   const button = e.target.closest('#control-switch');
   if (!button) return;
   const on = button.dataset.on === 'true';
-  if (!on && !button.dataset.sure) {
-    button.dataset.sure = 'yes';
-    button.textContent = t('control_turn_off_confirm');
-    return;
-  }
-  await post('api/control', { enabled: on ? 'on' : 'off' });
-  drawSystem();
+  confirmed(on ? 'turn_on_title' : 'control_turn_off_title', on ? 'turn_on' : 'control_turn_off',
+    () => post('api/control', { enabled: on ? 'on' : 'off' }));
 };
 
 showView();

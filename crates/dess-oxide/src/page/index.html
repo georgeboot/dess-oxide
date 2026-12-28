@@ -16,13 +16,26 @@
   <a href="#system" data-t="tab_system"></a>
 </nav>
 
-<main id="now">
-  <section id="bat"><div class="w">
-    <div><h1 id="hero" data-t="hero_loading"></h1><p id="hero-sub"></p></div>
-    <div id="pct"></div>
-    <dl id="flow"></dl>
-  </div></section>
-  <div class="w">
+<div id="offline" class="w" hidden>
+  <div class="note bad" role="alert">
+    <div><b data-t="hero_no_server"></b><p data-t="hero_no_server_sub"></p></div>
+    <button class="btn" id="retry" data-t="retry"></button>
+  </div>
+</div>
+<main id="now" class="w">
+  <div class="overview">
+    <section id="bat" class="idle">
+      <div>
+        <h1 id="hero" data-t="hero_loading"></h1>
+        <p id="hero-sub"></p>
+      </div>
+      <div id="charge" hidden>
+        <div id="pct"></div>
+        <div class="gauge" aria-hidden="true"><div></div></div>
+        <p id="usable"></p>
+      </div>
+      <dl id="flow"></dl>
+    </section>
     <section id="control" hidden>
       <div id="picker">
         <button id="toggle" aria-expanded="false" aria-controls="choices">
@@ -34,28 +47,43 @@
           <button id="outage" aria-haspopup="dialog"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"></svg><span></span></button>
         </div>
       </div>
-      <p id="control-note" hidden></p>
+      <div id="control-note" hidden>
+        <span></span><a href="#system" data-t="tab_system"></a>
+      </div>
       <button class="btn pri" id="control-on" data-t="turn_on" aria-haspopup="dialog" hidden></button>
       <button class="btn pri" id="manual-stop" data-t="manual_stop" hidden></button>
     </section>
-    <div class="note bad" id="problem" role="alert" hidden></div>
-    <div class="note bad" id="setpoint" hidden></div>
-    <div class="note" id="outage-note" hidden>
-      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"></svg>
-      <div><b data-t="outage_shade"></b><p id="outage-when"></p><p class="mut" id="outage-soc"></p></div>
-      <button class="btn" id="outage-clear" data-t="outage_clear" aria-haspopup="dialog"></button>
+  </div>
+  <div class="note bad" id="problem" role="alert" hidden></div>
+  <div class="note bad" id="setpoint" hidden></div>
+  <div class="note" id="outage-note" hidden>
+    <div>
+      <b data-t="outage_planned"></b>
+      <p id="outage-when"></p><p class="mut" id="outage-soc"></p>
     </div>
-    <div class="head">
-      <h2 data-t="plan_title"></h2>
+    <button class="btn" id="outage-edit" data-t="edit" aria-haspopup="dialog"></button>
+    <button class="btn" id="outage-clear" data-t="outage_clear" aria-haspopup="dialog"></button>
+  </div>
+  <div id="facts" hidden>
+    <div id="cheap"><span id="cheap-label"></span><b id="cheap-time"></b></div>
+    <a id="month" href="#history"><span id="month-label"></span><b id="month-value"></b></a>
+  </div>
+  <p class="note" id="plan-message" hidden></p>
+  <div id="plan" hidden>
+    <section>
+      <div class="head">
+        <h2 data-t="plan_title"></h2>
+        <label class="chk push"><input type="checkbox" id="power"><span data-t="power_toggle"></span></label>
+      </div>
       <div class="key" id="now-key"></div>
-      <label class="chk push"><input type="checkbox" id="power"><span data-t="power_toggle"></span></label>
-    </div>
-    <div class="read" id="now-read"></div>
-    <svg class="c" id="now-chart" tabindex="0" role="img"></svg>
-    <div class="two">
-      <section><h2 id="next-title" data-t="next_title"></h2><ol id="next"></ol></section>
-      <section><h2 data-t="facts_title"></h2><div id="facts"></div></section>
-    </div>
+      <svg class="c" id="now-chart" tabindex="0" role="slider"></svg>
+      <div class="read" id="now-read"></div>
+    </section>
+    <section class="schedule">
+      <h2 id="next-title"></h2>
+      <ol id="next"></ol>
+      <button class="link" id="expand-plan" aria-expanded="false" aria-controls="next" hidden></button>
+    </section>
   </div>
 </main>
 
@@ -64,23 +92,28 @@
     <div class="seg" id="range"></div>
     <div class="step push">
       <button class="btn" id="earlier" data-label="earlier">‹</button>
-      <div id="per" aria-live="polite"></div>
+      <h1 id="per" aria-live="polite"></h1>
       <button class="btn" id="later" data-label="later">›</button>
     </div>
   </div>
+  <button class="link" id="back-period" hidden></button>
   <div id="tot"></div>
-  <div class="head">
-    <h2 id="history-title"></h2>
-    <div class="key" id="history-key"></div>
-    <label class="chk push" id="compare-label"><input type="checkbox" id="compare"><span data-t="compare_toggle"></span></label>
-  </div>
-  <div class="read" id="history-read"></div>
-  <svg class="c" id="history-chart" tabindex="0" role="img"></svg>
   <details id="how"><summary data-t="result_how"></summary><div><p data-t="result_explained"></p></div></details>
+  <p class="note" id="history-message" hidden></p>
+  <section id="history-plot" hidden>
+    <div class="head">
+      <h2 id="history-title"></h2>
+      <label class="chk push" id="compare-label"><input type="checkbox" id="compare"><span data-t="compare_toggle"></span></label>
+    </div>
+    <div class="key" id="history-key"></div>
+    <svg class="c" id="history-chart" tabindex="0" role="slider"></svg>
+    <div class="read" id="history-read"></div>
+  </section>
 </main>
 
 <main id="system" class="w" hidden>
-  <h1 id="sys-title"></h1>
+  <h1 id="sys-title" aria-live="polite"></h1>
+  <div class="note bad" id="sys-problem" role="alert" hidden></div>
   <div id="sys-rows"></div>
   <div class="bar"><a class="btn" href="api/debug" download data-t="sys_debug"></a><p id="sys-foot"></p></div>
 </main>
@@ -94,7 +127,7 @@
 
 <dialog id="outage-dialog" aria-labelledby="outage-title"><form method="dialog">
   <h2 id="outage-title"></h2>
-  <p class="mut" data-t="outage_intro"></p>
+  <p class="mut" id="outage-intro"></p>
   <label><span data-t="outage_from"></span><input type="datetime-local" id="outage-start" required></label>
   <label><span data-t="outage_duration"></span><select id="outage-hours"></select></label>
   <div class="bar"><button class="btn" value="cancel" formnovalidate data-t="cancel"></button><button class="btn pri" value="ok" data-t="outage_apply"></button></div>

@@ -7,6 +7,17 @@
   control and planning for a power cut are behind **Options** on that line.
   While you control the battery manually, the button back to automatic is
   there right away.
+- **A calmer page with the answers first.** The cheapest start and this
+  month's result are right below the battery, which has its own charge bar.
+  The plan includes the idle periods and mentions short pauses, and the
+  current status says what comes next. During manual control, the plan
+  shown starts after midnight.
+- **History finds its way back.** A button for yesterday, calendar days and
+  months to open and return from, and the amounts at the bars.
+- **The details of a chart have a fixed place** below it: point at a moment,
+  or tap or drag on a touch screen.
+- **System puts problems first** and opens them. Without a connection, old
+  values no longer look current.
 - A planned power cut can be changed, and removing it asks first.
 
 ## 0.28.0
