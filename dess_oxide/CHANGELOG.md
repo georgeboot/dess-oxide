@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.29.0
 
 - **The control status shows that all is as it should be.** One line with a
   green check in place of plain text between two large buttons. Manual
