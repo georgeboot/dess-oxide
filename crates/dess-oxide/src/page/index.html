@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="{{lang}}" data-version="{{version}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dess-oxide</title>
+<link rel="stylesheet" href="style.css?v={{version}}">
+<script defer src="app.js?v={{version}}"></script>
+</head>
+<body>
+<!-- data-t: a key in text.json; the script fills in the text. -->
+<nav class="w">
+  <b>dess-oxide</b>
+  <a href="#now" data-t="tab_now"></a>
+  <a href="#history" data-t="tab_history"></a>
+  <a href="#system" data-t="tab_system"></a>
+</nav>
+
+<main id="now">
+  <section id="bat"><div class="w">
+    <div><h1 id="hero" data-t="hero_loading"></h1><p id="hero-sub"></p></div>
+    <div id="pct"></div>
+    <dl id="flow"></dl>
+  </div></section>
+  <div class="w">
+    <div class="bar">
+      <p id="mst"></p>
+      <div class="acts push">
+        <button class="btn" id="control-on" data-t="control_turn_on" hidden></button>
+        <button class="btn" id="manual" hidden></button>
+        <button class="btn" id="manual-stop" data-t="manual_stop" hidden></button>
+        <button class="btn" id="outage" data-t="outage_open"></button>
+      </div>
+    </div>
+    <div class="note bad" id="problem" role="alert" hidden></div>
+    <div class="note bad" id="setpoint" hidden></div>
+    <div class="note" id="outage-note" hidden></div>
+    <div class="head">
+      <h2 data-t="plan_title"></h2>
+      <div class="key" id="now-key"></div>
+      <label class="chk push"><input type="checkbox" id="power"><span data-t="power_toggle"></span></label>
+    </div>
+    <div class="read" id="now-read"></div>
+    <svg class="c" id="now-chart" tabindex="0" role="img"></svg>
+    <div class="two">
+      <section><h2 id="next-title" data-t="next_title"></h2><ol id="next"></ol></section>
+      <section><h2 data-t="facts_title"></h2><div id="facts"></div></section>
+    </div>
+  </div>
+</main>
+
+<main id="history" class="w" hidden>
+  <div class="bar">
+    <div class="seg" id="range"></div>
+    <div class="step push">
+      <button class="btn" id="earlier" data-label="earlier">‹</button>
+      <div id="per" aria-live="polite"></div>
+      <button class="btn" id="later" data-label="later">›</button>
+    </div>
+  </div>
+  <div id="tot"></div>
+  <div class="head">
+    <h2 id="history-title"></h2>
+    <div class="key" id="history-key"></div>
+    <label class="chk push" id="compare-label"><input type="checkbox" id="compare"><span data-t="compare_toggle"></span></label>
+  </div>
+  <div class="read" id="history-read"></div>
+  <svg class="c" id="history-chart" tabindex="0" role="img"></svg>
+  <details id="how"><summary data-t="result_how"></summary><div><p data-t="result_explained"></p></div></details>
+</main>
+
+<main id="system" class="w" hidden>
+  <h1 id="sys-title"></h1>
+  <div id="sys-rows"></div>
+  <div class="bar"><a class="btn" href="api/debug" download data-t="sys_debug"></a><p id="sys-foot"></p></div>
+</main>
+
+<dialog id="manual-dialog" aria-labelledby="manual-title"><form method="dialog">
+  <h2 id="manual-title" data-t="manual_title"></h2>
+  <p class="mut" data-t="manual_intro"></p>
+  <fieldset id="modes" aria-labelledby="manual-title"></fieldset>
+  <div class="bar"><button class="btn" value="cancel" formnovalidate data-t="cancel"></button><button class="btn pri" value="ok" data-t="apply"></button></div>
+</form></dialog>
+
+<dialog id="outage-dialog" aria-labelledby="outage-title"><form method="dialog">
+  <h2 id="outage-title" data-t="outage_title"></h2>
+  <p class="mut" data-t="outage_intro"></p>
+  <label><span data-t="outage_from"></span><input type="datetime-local" id="outage-start" required></label>
+  <label><span data-t="outage_duration"></span><select id="outage-hours"></select></label>
+  <div class="bar"><button class="btn" value="cancel" formnovalidate data-t="cancel"></button><button class="btn pri" value="ok" data-t="outage_apply"></button></div>
+</form></dialog>
+</body>
+</html>

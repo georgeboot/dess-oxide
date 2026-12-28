@@ -18,7 +18,7 @@ It replaces the Day Ahead Optimizer ([DAO](https://github.com/corneel27/day-ahea
 - **Victron stays in charge of safety.** dess-oxide moves only the grid setpoint (a volatile override), the ESS mode (for bypass), the PV relay and, around an expected outage, the minimum SoC. ESS keeps enforcing BMS limits, the minimum SoC and phase balance. Every failure it can detect releases control to plain ESS (§10.3).
 - **Rolling horizon.** Replan every quarter hour and on events (new prices, forecasts, models, outage settings), each time from the measured SoC. Only the current slot is executed.
 - **Pure core, I/O at the edges.** Forecasters, tariff, planner, policy and replay are deterministic functions of their inputs, with no async code and no clock, so they're unit-testable and replayable.
-- **Measure ourselves.** A model is used only while it beats its baseline on held-out days. Forecast accuracy and money are on the page.
+- **Measure ourselves.** A model is used only while it beats its baseline on held-out days. The gain over the baseline and the money are on the page.
 
 ## 2. The two sites
 
@@ -107,9 +107,9 @@ SQLite at `/data/dess.db`: slot measurements, prices, weather, observations, pla
 
 ### 7.1 Approach
 
-Small models with physical structure where there is physics (PV, heat pump), plain statistics where that's enough (hot water), and a network or trees where it's habits or markets (base load, prices). Each is trained after a start and nightly, scored on held-out days (every fifth day), and used only while it beats its baseline. The page shows each model's error, its baseline's, and whether it's in use.
+Small models with physical structure where there is physics (PV, heat pump), plain statistics where that's enough (hot water), and a network or trees where it's habits or markets (base load, prices). Each is trained after a start and nightly, scored on held-out days (every fifth day), and used only while it beats its baseline. The page shows whether each is in use and how much smaller its error is than its baseline's.
 
-Home Assistant's statistics can glitch (a counter reset shows up as its whole total in one hour). Hours where a sensor moved more than 100 kWh, or went down, are left out everywhere; the page counts them per sensor.
+Home Assistant's statistics can glitch (a counter reset shows up as its whole total in one hour). Hours where a sensor moved more than 100 kWh, or went down, are left out everywhere.
 
 ### 7.2 Battery and inverters
 
@@ -187,7 +187,7 @@ The annual netting cap is ignored: it only matters for a net exporter, and net m
 
 ### 9.1 Horizon
 
-From now to at least 48 hours ahead. Published prices first, then the price model's forecast, then the recent median. Estimated slots are marked and shaded on the page. Energy left at the end is valued at 80 % of the horizon's median buy price.
+From now to at least 48 hours ahead. Published prices first, then the price model's forecast, then the recent median. Estimated slots are paler on the page. Energy left at the end is valued at 80 % of the horizon's median buy price.
 
 ### 9.2 Dynamic programming
 
@@ -235,16 +235,11 @@ For a window set on the page, the plan treats its slots as islanded: PV forced o
 
 ### 12.1 The page
 
-Served through ingress only (connections from the Supervisor alone). Server-rendered SVG charts with a small script for hover tooltips (charts over the same hours show the same moment together), legend toggles and a refresh that waits while you're looking. English or Dutch, following HA's language. It shows:
-- cards for now: the battery (and when the plan has it empty or full), what the battery, grid, house and PV do in words, the price with the prices at which charging and discharging pay, what the battery saved this month, today and since the start and is expected to save until the end of the published prices, and the cheapest start;
-- the plan, and control, overrides and the outage window;
-- the last 24 hours against the plan, including prices against their forecasts;
-- money, and the last week replayed;
-- forecast accuracy;
-- the learned models;
-- the battery;
-- the Victron configuration findings;
-- a debug download (`api/debug`): a gzipped copy of the database with a `debug` table added (version, the config without secrets or location, control and service status, the current plan, the battery model and limits, the GX device's published values, the last 5,000 log lines). One file holds everything needed to look into how it's doing.
+Served through ingress only (connections from the Supervisor alone). Three static files without a build step (`crates/dess-oxide/src/page/`): the script draws the page from the JSON in `page_data.rs` and asks for the state every five seconds. All its texts are in `text.json`, in English and Dutch, following HA's language. Little text on purpose: what isn't needed at a glance is behind a click or in the debug file.
+
+- **Now:** the bar at the top is the battery, filled to its state of charge and coloured by what it does. Below it who's in control, the prices and the plan (each quarter hour's price in the colour of the battery's action), and what comes next.
+- **History:** per day or month, and per quarter hour for one day. The result is the cost without the battery minus the actual cost, plus the change in value of the stored energy, at the marginal value the plan in effect put on it. Without that term a day of charging for tomorrow looks like a loss. What changed while nothing was recorded doesn't count.
+- **System:** the parts with whether each works, the control switch, the models against their baselines, last week against perfect foresight, and the debug file (`api/debug`): a gzipped copy of the database with a `debug` table added (version, the config without secrets or location, control and service status, the current plan, the battery model and limits, the GX device's published values, the last 5,000 log lines). One file holds everything needed to look into how it's doing.
 
 ### 12.2 Optional entities
 

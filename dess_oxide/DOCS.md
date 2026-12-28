@@ -13,7 +13,7 @@ your current setup (such as DAO) until you trust its plans.
 **Taking control** needs two locks:
 1. `dryrun: false` in the options. It's a dry run when the option is
    missing or `true`.
-2. The switch on the dess-oxide page.
+2. The switch on the dess-oxide page, under **System**.
 
 It then moves ESS's grid setpoint once a second (a volatile override, not
 the stored setting) and switches the PV relay per quarter hour. When the
@@ -73,20 +73,18 @@ on here.
   hours before the window until its end, so the Victron keeps it even if
   dess-oxide stops. The original minimum is restored afterwards.
 - **Shows** it all on the **dess-oxide** page in the sidebar:
-  - the plan;
-  - the last 24 hours, comparing what happened with what dess-oxide planned
-    and the setpoint your current system actually ran, and the prices with
-    what was forecast for them before they were published;
-  - forecast accuracy over the last week, per day and by how far ahead each
-    forecast was made;
-  - what today, yesterday, the last week, this month and everything since
-    the start cost, and what they would have cost without the battery;
-    and for the next 48 hours, what the plan expects to pay and to save. While DAO runs the system,
-    that's DAO's result, so it's the yardstick for the handover;
-  - the last week replayed: dess-oxide's own plans and policy run over the
-    same loads, PV and prices, next to what actually happened, perfect
-    foresight and no battery (updated nightly).
-- **Hands over a debug file** at the bottom of the page: everything it has
+  - **Now**: what the battery is doing, the prices and the plan per quarter
+    hour, what comes next, the cheapest start for the dishwasher, and the
+    buttons to control the battery manually or prepare for a power cut;
+  - **History**: the last 24 hours, 7 days, 30 days or everything, with
+    what the battery yielded. Click a day to see its quarter hours, next to
+    what was forecast. The result is what the electricity would have cost
+    without the battery, minus what it cost, plus the change in value of
+    the energy stored (at the value the plan gave it);
+  - **System**: whether everything works, the switch for control, how much
+    better each learned model is than a rule of thumb, and how last week
+    compares with perfect foresight (updated nightly).
+- **Hands over a debug file** at the bottom of **System**: everything it has
   measured, planned and learned, the GX device's values and its recent log,
   in one gzipped SQLite file. Passwords, tokens and your location are left
   out; your energy use is in it, so share it only with whoever helps you.
@@ -158,8 +156,7 @@ copies these sensors' hourly statistics from Home Assistant: up to three
 years at first, then every six hours. House load is derived as
 `import − export + pv −` the inverters' AC in `+` their AC out. This only
 reads from HA. Hours where a sensor went down or jumped more than 100 kWh
-(a counter reset in HA's statistics) are left out; the page counts them per
-sensor under "History imported from Home Assistant".
+(a counter reset in HA's statistics) are left out.
 
 A meter that reports two tariff registers (T1 and T2, as Dutch P1 meters
 do) can be given as one comma-separated line, e.g.
@@ -207,7 +204,7 @@ keeps states for 10 days by default; dess-oxide keeps its own copy, so this
 history grows from the day you set it. Heating is then learned from heating
 alone. Hot water gets its own forecast: energy per day against the outdoor
 temperature, at the hours it usually runs (your schedule), and legionella
-runs at the time OpenAmber announces. The page shows the split per day.
+runs at the time OpenAmber announces.
 
 **Switching the PV off** (when feeding in would cost money) works through
 either the GX device's relay (`victron.pv_relay`) or a switch in Home
@@ -238,9 +235,8 @@ Netherlands and Germany, temperature, the time of day and week, holidays,
 the recent price level and the gas price. It learns from the last half year of EPEX NL
 prices (from EnergyZero) and Open-Meteo's weather forecasts, retrains
 nightly, and is only used while it beats the old estimate (the recent
-median of the same hour) on held-out days. On the page, the plan's shaded
-part is where prices are forecast, and the last 24 hours show how far off
-the forecast was. On half a year of history it
+median of the same hour) on held-out days. On the page, the plan's paler
+bars are forecast prices. On half a year of history it
 roughly halves the error: 1.6 ct/kWh against 3.4. With **`ned_api_key`**
 (free from [ned.nl](https://ned.nl/nl/handleiding-api)) it also uses NED's
 forecasts of Dutch wind and solar production, which brings it to about

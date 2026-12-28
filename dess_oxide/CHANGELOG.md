@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **A new page.** Three views in place of one long page of text and tables.
+  **Now** shows what the battery does, the prices and the plan. **History**
+  goes back over 24 hours, 7 days, 30 days or everything, down to a day's
+  quarter hours, next to the forecast. **System** shows whether everything
+  works. Controlling the battery manually and preparing for a power cut
+  are in dialogs that ask before they change anything.
+- **The result counts the energy in the battery.** What the battery yielded
+  now includes the change in value of what it holds, so a day of charging
+  for tomorrow no longer looks like a loss.
+- **Gone from the page:** the table of planned slots, the forecast errors
+  per day and by how far ahead, the heating and hot water split, and the
+  list of measured losses. The debug file still has the data.
+
 ## 0.27.1
 
 - **Control no longer drops out during the nightly training.** The

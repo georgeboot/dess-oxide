@@ -51,6 +51,10 @@ const MAX_HEARTBEAT_AGE: SignedDuration = SignedDuration::from_secs(15);
 /// Full plans are kept this long; after that only each plan's first slot.
 const PLAN_RETENTION: SignedDuration = SignedDuration::from_hours(24 * 14);
 
+/// The days, the quarter hour they were made in, and whether the battery's
+/// size was known then.
+type KeptDays = ((Slot, bool), Arc<Vec<crate::page_data::Day>>);
+
 /// State shared by the tasks and the web page.
 pub struct Shared {
     pub config: Config,
@@ -78,6 +82,8 @@ pub struct Shared {
     pub soc: Mutex<Option<(Timestamp, f64)>>,
     /// The last week, replayed with dess-oxide's policy (made nightly).
     pub comparison: Mutex<Option<crate::comparison::Comparison>>,
+    /// The history per day, as of a quarter hour (see [`crate::page_data::days`]).
+    pub days: Mutex<Option<KeptDays>>,
     /// When OpenAmber runs its next legionella cycle.
     pub next_legionella: Mutex<Option<Timestamp>>,
     /// The local weather station's latest readings.
@@ -235,6 +241,7 @@ impl Shared {
             cheapest_start: watch::Sender::new(None),
             soc: Mutex::new(None),
             comparison: Mutex::new(None),
+            days: Mutex::new(None),
             next_legionella: Mutex::new(None),
             station: Mutex::new(None),
             weather_correction: Mutex::new(None),

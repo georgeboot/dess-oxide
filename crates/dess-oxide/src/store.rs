@@ -198,27 +198,6 @@ pub struct StoredModel {
     pub promoted: bool,
 }
 
-/// One recorded slot, with what was planned and forecast for it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct HistorySlot {
-    pub slot: Slot,
-    /// Measured means over the slot.
-    pub grid: Watts,
-    pub load: Watts,
-    pub pv: Watts,
-    pub soc_end: f64,
-    /// The ESS setpoint in effect (whoever set it; DAO during the rollout).
-    pub setpoint: Option<Watts>,
-    /// dess-oxide's plan for the slot, made when it started.
-    pub planned_grid: Option<Watts>,
-    /// Shares of the slot ESS regulated towards a setpoint (else it was in
-    /// external control: bypass), and the grid was down.
-    pub regulating: f64,
-    pub islanded: f64,
-    pub forecast_load: Option<Watts>,
-    pub forecast_pv: Option<Watts>,
-}
-
 /// Energy totals for one recorded slot.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SlotFlows {
@@ -241,46 +220,21 @@ impl SlotFlows {
     pub fn mean(&self, energy: WattHours) -> Watts {
         Watts(energy.0 * 3600.0 / self.covered_seconds.max(1.0))
     }
-
-    /// Whether the PV relay kept the PV on all slot (see
-    /// [`Store::recorded_pv`]); `true` without a relay.
-    pub fn pv_on_throughout(&self, pv_relay: Option<(usize, bool)>) -> bool {
-        pv_relay.is_none_or(|(relay, closed_means_on)| {
-            let closed = self.relay_closed_seconds[relay.min(1)];
-            if closed_means_on {
-                closed >= self.covered_seconds - 1.0
-            } else {
-                closed <= 1.0
-            }
-        })
-    }
 }
 
-/// One slot of the latest plan made before some moment.
+/// A recorded slot, with what was expected for it when it started.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PlannedForecast {
-    pub slot: Slot,
-    pub load: Watts,
-    pub pv: Watts,
-    pub heat_pump: Option<Watts>,
-}
-
-/// Forecast errors for one range of lead times.
-#[derive(Debug, Clone, PartialEq)]
-pub struct LeadAccuracy {
-    pub lead: &'static str,
-    pub load: Option<ErrorStats>,
-    pub pv: Option<ErrorStats>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ErrorStats {
-    /// Forecasts compared (one per stored plan and slot).
-    pub slots: usize,
-    /// Mean absolute error, and mean error (positive = forecast too high).
-    pub mae: Watts,
-    pub bias: Watts,
-    pub mean_actual: Watts,
+pub struct RecordedSlot {
+    pub flows: SlotFlows,
+    /// Into the battery (DC side), negative = out of it.
+    pub battery: WattHours,
+    pub grid_lost_seconds: f64,
+    /// How long ESS regulated towards a setpoint (it has none in bypass).
+    pub setpoint_seconds: f64,
+    pub forecast_load: Option<Watts>,
+    pub forecast_pv: Option<Watts>,
+    /// What the plan put on the last stored kWh, €/kWh.
+    pub stored_value: Option<f64>,
 }
 
 impl Store {
@@ -496,79 +450,6 @@ impl Store {
         )?)
     }
 
-    /// Recorded slots since `from` (at least a minute covered), joined with the
-    /// plan made at the start of each. Loads on the inverter input count only
-    /// with `include_input`, as in [`Store::load_history`].
-    pub fn history(&self, from: Slot, include_input: bool) -> anyhow::Result<Vec<HistorySlot>> {
-        let mut query = self.conn.prepare_cached(
-            "SELECT m.slot_start,
-                    (m.grid_import_wh - m.grid_export_wh) * 3600.0 / m.covered_seconds,
-                    (m.load_out_wh + CASE WHEN ?2 THEN m.load_in_wh ELSE 0 END) * 3600.0 / m.covered_seconds,
-                    (m.pv_ac_wh + m.pv_dc_wh) * 3600.0 / m.covered_seconds,
-                    m.soc_end,
-                    -- Only where ESS steered by it for most of the slot: a slot in bypass
-                    -- otherwise shows the setpoint of its first seconds.
-                    CASE WHEN m.setpoint_seconds >= 0.5 * m.covered_seconds
-                         THEN m.setpoint_integral_wh * 3600.0 / m.setpoint_seconds END,
-                    p.grid_w, p.load_w, p.pv_w,
-                    m.setpoint_seconds / m.covered_seconds, m.grid_lost_seconds / m.covered_seconds
-             FROM slot_measurements m
-             LEFT JOIN (SELECT slot_start, grid_w, load_w, pv_w, min(planned_at)
-                        FROM plans WHERE slot_start <= planned_at GROUP BY slot_start) p
-               USING (slot_start)
-             WHERE m.slot_start >= ?1 AND m.covered_seconds > 60
-             ORDER BY m.slot_start",
-        )?;
-        let rows = query.query_map(rusqlite::params![from.start_unix(), include_input], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                HistorySlot {
-                    slot: Slot::containing(jiff::Timestamp::UNIX_EPOCH),
-                    grid: Watts(row.get(1)?),
-                    load: Watts(row.get(2)?),
-                    pv: Watts(row.get(3)?),
-                    soc_end: row.get(4)?,
-                    setpoint: row.get::<_, Option<f64>>(5)?.map(Watts),
-                    planned_grid: row.get::<_, Option<f64>>(6)?.map(Watts),
-                    forecast_load: row.get::<_, Option<f64>>(7)?.map(Watts),
-                    forecast_pv: row.get::<_, Option<f64>>(8)?.map(Watts),
-                    regulating: row.get(9)?,
-                    islanded: row.get(10)?,
-                },
-            ))
-        })?;
-        let mut history = Vec::new();
-        for row in rows {
-            let (start, mut slot) = row?;
-            if let Some(s) = Slot::from_start_unix(start) {
-                slot.slot = s;
-                history.push(slot);
-            }
-        }
-        Ok(history)
-    }
-
-    /// Per slot from `from` on, the buy price in the last plan that still
-    /// had to estimate it: the forecast from just before the day-ahead
-    /// auction published the real one.
-    pub fn price_forecasts(&self, from: Slot) -> anyhow::Result<BTreeMap<Slot, EurPerKwh>> {
-        let mut query = self.conn.prepare_cached(
-            "SELECT slot_start, buy, max(planned_at) FROM plans
-             WHERE estimated AND slot_start >= ?1 GROUP BY slot_start",
-        )?;
-        let rows = query.query_map([from.start_unix()], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?))
-        })?;
-        let mut out = BTreeMap::new();
-        for row in rows {
-            let (start, buy) = row?;
-            if let Some(slot) = Slot::from_start_unix(start) {
-                out.insert(slot, EurPerKwh(buy));
-            }
-        }
-        Ok(out)
-    }
-
     /// Stores hourly energy (kWh) per HA entity, replacing earlier values.
     pub fn save_ha_hourly(
         &mut self,
@@ -596,25 +477,6 @@ impl Store {
         last.map(jiff::Timestamp::from_second)
             .transpose()
             .map_err(Into::into)
-    }
-
-    /// Per imported entity, its hours with a reading that can't be energy
-    /// that moved (see [`crate::planning::implausible`]).
-    pub fn ha_glitches(&self) -> anyhow::Result<std::collections::HashMap<String, usize>> {
-        let mut query = self
-            .conn
-            .prepare_cached("SELECT entity, kwh FROM ha_hourly WHERE kwh < 0 OR kwh > 50")?;
-        let rows = query.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
-        })?;
-        let mut glitches = std::collections::HashMap::new();
-        for row in rows {
-            let (entity, kwh) = row?;
-            if crate::planning::implausible(kwh) {
-                *glitches.entry(entity).or_default() += 1;
-            }
-        }
-        Ok(glitches)
     }
 
     /// Per imported entity: its first and last hour, and how many hours.
@@ -842,75 +704,6 @@ impl Store {
         }
     }
 
-    /// How far off the stored forecasts were for the slots recorded since
-    /// `from`, by how far ahead they were made (up to 48 h). Load is
-    /// compared as in [`Store::load_history`]; PV only in daylight slots with
-    /// the PV relay in the PV-on state throughout (see [`Store::recorded_pv`]).
-    pub fn forecast_accuracy(
-        &self,
-        from: Slot,
-        include_input: bool,
-        pv_relay: Option<(usize, bool)>,
-    ) -> anyhow::Result<Vec<LeadAccuracy>> {
-        let mut query = self.conn.prepare_cached(
-            "WITH j AS (
-                SELECT CASE WHEN p.slot_start - p.planned_at < 6 * 3600 THEN 0
-                            WHEN p.slot_start - p.planned_at < 24 * 3600 THEN 1
-                            ELSE 2 END AS bucket,
-                       p.load_w AS load_f,
-                       (m.load_out_wh + CASE WHEN ?2 THEN m.load_in_wh ELSE 0 END) * 3600.0 / m.covered_seconds AS load_a,
-                       p.pv_w AS pv_f,
-                       (m.pv_ac_wh + m.pv_dc_wh) * 3600.0 / m.covered_seconds AS pv_a,
-                       CASE WHEN ?3 IS NULL THEN 1
-                            WHEN ?4 THEN (CASE ?3 WHEN 0 THEN m.relay1_closed_seconds ELSE m.relay2_closed_seconds END) >= m.covered_seconds - 1.0
-                            ELSE (CASE ?3 WHEN 0 THEN m.relay1_closed_seconds ELSE m.relay2_closed_seconds END) <= 1.0
-                       END AS pv_known
-                FROM plans p JOIN slot_measurements m USING (slot_start)
-                WHERE p.slot_start >= ?1 AND m.covered_seconds >= 850
-                  AND p.planned_at <= p.slot_start AND p.slot_start - p.planned_at <= 48 * 3600
-            )
-            SELECT bucket, count(*), avg(abs(load_f - load_a)), avg(load_f - load_a), avg(load_a),
-                   count(CASE WHEN pv_known AND (pv_f > 50 OR pv_a > 50) THEN 1 END),
-                   avg(CASE WHEN pv_known AND (pv_f > 50 OR pv_a > 50) THEN abs(pv_f - pv_a) END),
-                   avg(CASE WHEN pv_known AND (pv_f > 50 OR pv_a > 50) THEN pv_f - pv_a END),
-                   avg(CASE WHEN pv_known AND (pv_f > 50 OR pv_a > 50) THEN pv_a END)
-            FROM j GROUP BY bucket ORDER BY bucket",
-        )?;
-        let (relay, closed_means_on) = pv_relay.map_or((None, false), |(r, c)| (Some(r), c));
-        let rows = query.query_map(
-            params![
-                from.start_unix(),
-                include_input,
-                relay.map(|r| u8::from(r > 0)),
-                closed_means_on
-            ],
-            |row| {
-                let error = |n: usize, mae: usize| -> rusqlite::Result<Option<ErrorStats>> {
-                    let count: i64 = row.get(n)?;
-                    if count == 0 {
-                        return Ok(None);
-                    }
-                    Ok(Some(ErrorStats {
-                        slots: usize::try_from(count).unwrap_or(0),
-                        mae: Watts(row.get(mae)?),
-                        bias: Watts(row.get(mae + 1)?),
-                        mean_actual: Watts(row.get(mae + 2)?),
-                    }))
-                };
-                Ok(LeadAccuracy {
-                    lead: match row.get::<_, i64>(0)? {
-                        0 => "0–6 h",
-                        1 => "6–24 h",
-                        _ => "24–48 h",
-                    },
-                    load: error(1, 2)?,
-                    pv: error(5, 6)?,
-                })
-            },
-        )?;
-        Ok(rows.collect::<Result<_, _>>()?)
-    }
-
     /// The first recorded slot.
     pub fn first_recorded(&self) -> anyhow::Result<Option<Slot>> {
         let first: Option<i64> = self.conn.query_row(
@@ -959,41 +752,52 @@ impl Store {
         Ok(flows)
     }
 
-    /// The forecasts for `[from, until)` of the last plan made before `from`
-    /// (within a day): what was expected the day before.
-    pub fn forecasts_made_before(
-        &self,
-        from: Slot,
-        until: Slot,
-    ) -> anyhow::Result<Vec<PlannedForecast>> {
+    /// The recorded slots of `[from, until)` (at least a minute covered), each
+    /// with the plan made at its start.
+    pub fn recorded(&self, from: Slot, until: Slot) -> anyhow::Result<Vec<RecordedSlot>> {
+        type Rest = (f64, f64, f64, Option<f64>, Option<f64>, Option<f64>);
         let mut query = self.conn.prepare_cached(
-            "SELECT slot_start, load_w, pv_w, hp_w FROM plans
-             WHERE planned_at = (SELECT max(planned_at) FROM plans
-                                 WHERE planned_at <= ?1 AND planned_at > ?1 - 86400)
-               AND slot_start >= ?1 AND slot_start < ?2
-             ORDER BY slot_start",
+            "SELECT m.slot_start, m.battery_charge_wh - m.battery_discharge_wh,
+                    m.grid_lost_seconds, m.setpoint_seconds, p.load_w, p.pv_w, p.stored_value
+             FROM slot_measurements m
+             LEFT JOIN (SELECT slot_start, load_w, pv_w, stored_value, min(planned_at)
+                        FROM plans
+                        WHERE planned_at >= ?1 AND planned_at < ?2 AND slot_start <= planned_at
+                        GROUP BY slot_start) p
+               USING (slot_start)
+             WHERE m.slot_start >= ?1 AND m.slot_start < ?2",
         )?;
         let rows = query.query_map([from.start_unix(), until.start_unix()], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
-                row.get::<_, f64>(1)?,
-                row.get::<_, f64>(2)?,
-                row.get::<_, Option<f64>>(3)?,
+                (
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ),
             ))
         })?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (start, load, pv, heat_pump) = row?;
-            if let Some(slot) = Slot::from_start_unix(start) {
-                out.push(PlannedForecast {
-                    slot,
-                    load: Watts(load),
-                    pv: Watts(pv),
-                    heat_pump: heat_pump.map(Watts),
-                });
-            }
-        }
-        Ok(out)
+        let rest = rows.collect::<Result<std::collections::HashMap<i64, Rest>, _>>()?;
+        Ok(self
+            .flows(from)?
+            .into_iter()
+            .filter_map(|flows| {
+                let &(battery, grid_lost_seconds, setpoint_seconds, load, pv, stored_value) =
+                    rest.get(&flows.slot.start_unix())?;
+                Some(RecordedSlot {
+                    flows,
+                    battery: WattHours(battery),
+                    grid_lost_seconds,
+                    setpoint_seconds,
+                    forecast_load: load.map(Watts),
+                    forecast_pv: pv.map(Watts),
+                    stored_value,
+                })
+            })
+            .collect())
     }
 
     /// The forecasts of the first plan made in each slot since `from`, keyed
@@ -1388,63 +1192,6 @@ mod tests {
         let mean = |include_input| store.load_history(from, include_input).unwrap()[0].1.0;
         assert!((mean(true) - 7000.0).abs() < 10.0, "{}", mean(true));
         assert!((mean(false) - 1000.0).abs() < 10.0, "{}", mean(false));
-        let history = store.history(from, false).unwrap();
-        assert!((history[0].load.0 - 1000.0).abs() < 10.0);
-    }
-
-    #[test]
-    fn a_slot_mostly_in_bypass_shows_no_setpoint() {
-        let store = Store::in_memory().unwrap();
-        // 10 s still regulating towards the last slot's 10 kW, then bypass.
-        let mut slot = record("2026-09-27T11:00:00Z", 899);
-        slot.setpoint_integral = Watts(10_000.0).over_seconds(10.0);
-        slot.setpoint_seconds = 10.0;
-        store.save_slot(&slot, 0).unwrap();
-        let history = store.history(slot.slot, false).unwrap();
-        assert_eq!(history[0].setpoint, None);
-        // Regulating throughout: shown.
-        let mut slot = record("2026-09-27T11:15:00Z", 899);
-        slot.setpoint_integral = Watts(2_000.0).over_seconds(899.0);
-        slot.setpoint_seconds = 899.0;
-        store.save_slot(&slot, 0).unwrap();
-        let history = store.history(slot.slot, false).unwrap();
-        assert!((history[0].setpoint.unwrap().0 - 2_000.0).abs() < 1.0);
-    }
-
-    #[test]
-    fn forecast_errors_by_lead_time() {
-        let store = Store::in_memory().unwrap();
-        let mut slot = record("2026-09-27T11:00:00Z", 899);
-        slot.load_out = dess_core::WattHours(250.0); // 1 kW
-        slot.pv_ac = dess_core::WattHours(500.0); // 2 kW
-        store.save_slot(&slot, 0).unwrap();
-        let start = slot.slot.start_unix();
-        // Forecasts made 1 h ahead (load 1.5 kW, PV 2 kW) and 30 h ahead
-        // (load 0.5 kW, PV 3 kW).
-        for (ahead, load, pv) in [(3600, 1500.0, 2000.0), (30 * 3600, 500.0, 3000.0)] {
-            store
-                .conn
-                .execute(
-                    "INSERT INTO plans VALUES (?1, ?2, ?3, ?4, 0.2, 0.1, 0, 0, 0, 1, 50, 0.1, NULL)",
-                    params![start - ahead, start, load, pv],
-                )
-                .unwrap();
-        }
-        let accuracy = store.forecast_accuracy(slot.slot, true, None).unwrap();
-        assert_eq!(accuracy.len(), 2);
-        let (near, far) = (&accuracy[0], &accuracy[1]);
-        assert_eq!((near.lead, far.lead), ("0–6 h", "24–48 h"));
-        let near_load = near.load.unwrap();
-        assert!((near_load.bias.0 - 500.0).abs() < 5.0, "{near_load:?}");
-        assert!((near.pv.unwrap().mae.0).abs() < 5.0);
-        assert!((far.load.unwrap().bias.0 + 500.0).abs() < 5.0);
-        assert!((far.pv.unwrap().bias.0 - 1000.0).abs() < 5.0);
-        // With the relay open all slot and "closed = PV on", PV isn't known.
-        let relay = store
-            .forecast_accuracy(slot.slot, true, Some((1, true)))
-            .unwrap();
-        assert!(relay[0].pv.is_none());
-        assert!(relay[0].load.is_some());
     }
 
     #[test]
@@ -1497,48 +1244,32 @@ mod tests {
     }
 
     #[test]
-    fn the_price_forecast_is_the_last_estimate_before_publication() {
+    fn recorded_slots_carry_the_plan_made_at_their_start() {
         let store = Store::in_memory().unwrap();
-        let slot: i64 = 1_790_000_100; // a quarter-hour boundary
-        // Two plans estimated the slot's price, then a third had the real one.
-        for (planned_at, buy, estimated) in [(900, 0.30, 1), (1800, 0.25, 1), (2700, 0.20, 0)] {
+        let mut slot = record("2026-09-27T11:00:00Z", 899);
+        slot.battery_charge = dess_core::WattHours(500.0);
+        store.save_slot(&slot, 0).unwrap();
+        store
+            .save_slot(&record("2026-09-27T11:15:00Z", 899), 0)
+            .unwrap();
+        let start = slot.slot.start_unix();
+        // An hour ahead, at the start, and again halfway the slot.
+        for (planned_at, load) in [(start - 3600, 1.0), (start + 5, 2.0), (start + 450, 3.0)] {
             store
                 .conn
                 .execute(
-                    "INSERT INTO plans VALUES (?1, ?2, 0, 0, ?3, 0, ?4, 0, 0, 1, 50, 0, NULL)",
-                    rusqlite::params![planned_at, slot, buy, estimated],
+                    "INSERT INTO plans VALUES (?1, ?2, ?3, 0, 0.2, 0.1, 0, 0, 0, 1, 50, 0.15, NULL)",
+                    params![planned_at, start, load],
                 )
                 .unwrap();
         }
-        let from = Slot::from_start_unix(slot).unwrap();
-        let forecasts = store.price_forecasts(from).unwrap();
-        assert_eq!(forecasts.len(), 1);
-        assert_eq!(forecasts[&from], EurPerKwh(0.25));
-    }
-
-    #[test]
-    fn counts_glitches_per_sensor() {
-        let mut store = Store::in_memory().unwrap();
-        let hour: jiff::Timestamp = "2026-09-27T12:00:00Z".parse().unwrap();
-        store
-            .save_ha_hourly(&[
-                ("sensor.a".into(), hour, 1.0),
-                (
-                    "sensor.a".into(),
-                    hour + jiff::SignedDuration::from_hours(1),
-                    4321.0,
-                ),
-                ("sensor.b".into(), hour, -2.0),
-                (
-                    "sensor.b".into(),
-                    hour + jiff::SignedDuration::from_hours(1),
-                    -0.001,
-                ),
-            ])
-            .unwrap();
-        let glitches = store.ha_glitches().unwrap();
-        assert_eq!(glitches.get("sensor.a"), Some(&1));
-        assert_eq!(glitches.get("sensor.b"), Some(&1));
+        let recorded = store.recorded(slot.slot, slot.slot.next()).unwrap();
+        assert_eq!(recorded.len(), 1, "until is exclusive");
+        assert_eq!(recorded[0].forecast_load, Some(Watts(2.0)));
+        assert_eq!(recorded[0].stored_value, Some(0.15));
+        assert!((recorded[0].battery.0 - 500.0).abs() < 1.0);
+        let all = store.recorded(slot.slot, slot.slot.next().next()).unwrap();
+        assert_eq!(all[1].stored_value, None, "no plan for it");
     }
 
     #[test]

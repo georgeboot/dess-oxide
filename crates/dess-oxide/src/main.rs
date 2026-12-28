@@ -1,5 +1,3 @@
-mod accuracy;
-mod chart;
 mod comparison;
 mod config;
 mod control;
@@ -12,6 +10,7 @@ mod market;
 mod nordpool;
 mod openamber;
 mod openmeteo;
+mod page_data;
 mod planning;
 mod pv_switch;
 mod run;

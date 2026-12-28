@@ -80,15 +80,6 @@ impl Override {
         }
     }
 
-    pub fn label(self, l: crate::i18n::Lang) -> &'static str {
-        match self {
-            Self::Hold => l.t("hold the battery", "accu vasthouden"),
-            Self::Charge => l.t("charge", "laden"),
-            Self::Discharge => l.t("discharge", "ontladen"),
-            Self::SelfConsumption => l.t("self-consumption", "eigen verbruik"),
-        }
-    }
-
     pub fn from_key(key: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|o| o.key() == key)
     }
