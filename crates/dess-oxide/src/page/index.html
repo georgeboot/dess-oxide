@@ -23,18 +23,28 @@
     <dl id="flow"></dl>
   </div></section>
   <div class="w">
-    <div class="bar">
-      <p id="mst"></p>
-      <div class="acts push">
-        <button class="btn" id="control-on" data-t="control_turn_on" hidden></button>
-        <button class="btn" id="manual" hidden></button>
-        <button class="btn" id="manual-stop" data-t="manual_stop" hidden></button>
-        <button class="btn" id="outage" data-t="outage_open"></button>
+    <section id="control" hidden>
+      <div id="picker">
+        <button id="toggle" aria-expanded="false" aria-controls="choices">
+          <svg class="icon" id="mark" viewBox="0 0 24 24" aria-hidden="true"></svg><span id="mst" aria-live="polite"></span>
+          <span class="more"><span data-t="options"></span><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 7.5 5 5 5-5"/></svg></span>
+        </button>
+        <div id="choices" hidden>
+          <button id="manual" aria-haspopup="dialog"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"></svg><span></span></button>
+          <button id="outage" aria-haspopup="dialog"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"></svg><span></span></button>
+        </div>
       </div>
-    </div>
+      <p id="control-note" hidden></p>
+      <button class="btn pri" id="control-on" data-t="turn_on" aria-haspopup="dialog" hidden></button>
+      <button class="btn pri" id="manual-stop" data-t="manual_stop" hidden></button>
+    </section>
     <div class="note bad" id="problem" role="alert" hidden></div>
     <div class="note bad" id="setpoint" hidden></div>
-    <div class="note" id="outage-note" hidden></div>
+    <div class="note" id="outage-note" hidden>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"></svg>
+      <div><b data-t="outage_shade"></b><p id="outage-when"></p><p class="mut" id="outage-soc"></p></div>
+      <button class="btn" id="outage-clear" data-t="outage_clear" aria-haspopup="dialog"></button>
+    </div>
     <div class="head">
       <h2 data-t="plan_title"></h2>
       <div class="key" id="now-key"></div>
@@ -79,15 +89,20 @@
   <h2 id="manual-title" data-t="manual_title"></h2>
   <p class="mut" data-t="manual_intro"></p>
   <fieldset id="modes" aria-labelledby="manual-title"></fieldset>
-  <div class="bar"><button class="btn" value="cancel" formnovalidate data-t="cancel"></button><button class="btn pri" value="ok" data-t="apply"></button></div>
+  <div class="bar"><button class="btn" value="cancel" formnovalidate data-t="cancel"></button><button class="btn pri" value="ok" id="manual-apply" data-t="apply"></button></div>
 </form></dialog>
 
 <dialog id="outage-dialog" aria-labelledby="outage-title"><form method="dialog">
-  <h2 id="outage-title" data-t="outage_title"></h2>
+  <h2 id="outage-title"></h2>
   <p class="mut" data-t="outage_intro"></p>
   <label><span data-t="outage_from"></span><input type="datetime-local" id="outage-start" required></label>
   <label><span data-t="outage_duration"></span><select id="outage-hours"></select></label>
   <div class="bar"><button class="btn" value="cancel" formnovalidate data-t="cancel"></button><button class="btn pri" value="ok" data-t="outage_apply"></button></div>
+</form></dialog>
+
+<dialog id="confirm" aria-labelledby="confirm-title"><form method="dialog">
+  <h2 id="confirm-title"></h2>
+  <div class="bar"><button class="btn" value="cancel" autofocus data-t="cancel"></button><button class="btn pri" value="ok" id="confirm-yes"></button></div>
 </form></dialog>
 </body>
 </html>

@@ -20,6 +20,7 @@ const kw = v => num(Math.abs(v)) + '\u00a0kW';
 const kwh = v => num(v, Math.abs(v) < 100 ? 1 : 0) + '\u00a0kWh';
 const signed = v => (v < -0.05 ? '−' : '') + kw(v);
 const lower = s => s.charAt(0).toLowerCase() + s.slice(1);
+const upper = s => s.charAt(0).toUpperCase() + s.slice(1);
 
 let zone = 'Europe/Amsterdam';
 const formats = {};
@@ -53,6 +54,13 @@ let offline = false;
 let range = 'day', end = null, metric = 'saved';
 let quarters = null; // the day or 24 hours shown in the history
 
+const ICONS = {
+  auto: '<circle cx="12" cy="12" r="11" fill="currentColor" stroke="none"/><path stroke="var(--bg)" stroke-width="2.6" d="m6.8 12.2 3.4 3.4 7-7.3"/>',
+  manual: '<path d="M7.5 13V5a1.6 1.6 0 0 1 3.2 0v5-7a1.6 1.6 0 0 1 3.2 0v7-5a1.6 1.6 0 0 1 3.2 0v6-3a1.6 1.6 0 0 1 3.2 0v6a7.7 7.7 0 0 1-13.9 4.6L2.5 13a1.8 1.8 0 0 1 2.8-2.2L7.5 13Z"/>',
+  paused: '<path d="M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3ZM12 9v5m0 3v.2"/>',
+  off: '<path d="M12 2v10M6.5 5a9 9 0 1 0 11 0"/>',
+  outage: '<path d="M8 3v5m8-5v5M5 8h14v2a7 7 0 0 1-14 0ZM12 17v5"/>',
+};
 const MODES = ['hold', 'charge', 'discharge', 'self_consumption'];
 const METRICS = { saved: 'in', house: 'house', pv: 'sun', import: 'mut', export: 'mut' };
 const RANGE_DAYS = { week: 7, month: 30 };
@@ -355,6 +363,8 @@ function drawStatus() {
     $('hero').textContent = t('hero_no_server');
     $('hero-sub').textContent = t('hero_no_server_sub');
     $('flow').innerHTML = '';
+    // Who's in control isn't known now.
+    $('control').hidden = true;
     return;
   }
   const { live, soc, control } = state;
@@ -377,18 +387,26 @@ function drawStatus() {
   }
   $('flow').innerHTML = flows.map(([name, value]) => `<div><dt>${name}</dt><dd>${value}</dd></div>`).join('');
 
-  const manual = control === 'active' && state.override;
   const off = control === 'idle' && !state.switched_on;
-  $('mst').innerHTML = control === 'dry_run' ? t('control_dry_run')
-    : off ? t('control_off')
-    : control === 'idle' ? `${t('control_paused')} <span>${esc(state.why ?? '')}</span>`
-    : manual ? `${t('control_manual', { mode: lower(t('mode_' + state.override)) })} <span>${t('control_until_midnight')}</span>`
+  const manual = control === 'active' && state.override;
+  const mark = control === 'dry_run' || off ? 'off' : control === 'idle' ? 'paused' : manual ? 'manual' : 'auto';
+  $('control').hidden = false;
+  $('mark').innerHTML = ICONS[mark];
+  $('mark').setAttribute('class', 'icon ' + mark);
+  // Only when it changes: a screen reader reads out every new text.
+  const status = control === 'dry_run' ? t('control_dry_run') : off ? t('control_off')
+    : control === 'idle' ? t('control_paused')
+    : manual ? t('control_manual', { mode: lower(t('mode_' + state.override)) })
     : t('control_auto');
+  if ($('mst').textContent !== status) $('mst').textContent = status;
+  const note = manual ? t('control_until_midnight') : mark === 'paused' && state.why ? upper(state.why) : '';
+  $('control-note').hidden = !note;
+  $('control-note').textContent = note;
   $('control-on').hidden = !off;
-  $('manual').hidden = control === 'dry_run' || off;
-  $('manual').textContent = t(state.override ? 'manual_change' : 'manual_open');
   $('manual-stop').hidden = !state.override || control === 'dry_run' || off;
-  $('outage').hidden = !!state.outage;
+  $('manual').hidden = control !== 'active';
+  $('manual').lastElementChild.textContent = t(manual ? 'manual_change' : 'manual_open');
+  $('outage').lastElementChild.textContent = t(state.outage ? 'outage_change' : 'outage_open');
 
   const problem = failed ? t('failed') : state.problem;
   $('problem').hidden = !problem;
@@ -398,7 +416,9 @@ function drawStatus() {
   $('outage-note').hidden = !state.outage;
   if (state.outage) {
     const { start, end, soc } = state.outage;
-    $('outage-note').innerHTML = `<span>${t('outage_note', { start: dayClock(start), end: dayClock(end) })}${soc == null ? '' : ' ' + t('outage_note_soc', { soc: num(soc, 0) })}</span><button class="btn" id="outage-cancel">${t('outage_clear')}</button>`;
+    $('outage-when').textContent = t('outage_when', { start: dayClock(start), end: dateOf(start) === dateOf(end) ? clock(end) : dayClock(end) });
+    $('outage-soc').hidden = soc == null;
+    if (soc != null) $('outage-soc').textContent = t('outage_soc', { soc: num(soc, 0) });
   }
 }
 
@@ -612,29 +632,63 @@ addEventListener('resize', () => {
 
 $('power').onchange = drawNow;
 $('compare').onchange = drawHistory;
-$('control-on').onclick = () => post('api/control', { enabled: 'on' });
-$('manual-stop').onclick = () => post('api/override', { mode: 'auto' });
-$('manual').onclick = () => {
-  $('modes').innerHTML = MODES.map((mode, i) =>
-    `<label class="opt"><input type="radio" name="mode" value="${mode}" ${state.override ? state.override === mode ? 'checked' : '' : i ? '' : 'checked'}>${t('mode_' + mode)}<span>${t(`mode_${mode}_sub`)}</span></label>`).join('');
-  $('manual-dialog').returnValue = '';
-  $('manual-dialog').showModal();
+// The rare interventions, behind "Options".
+for (const [id, icon] of [['manual', 'manual'], ['outage', 'outage'], ['outage-note', 'outage']])
+  $(id).querySelector('svg').innerHTML = ICONS[icon];
+const openChoices = open => {
+  $('choices').hidden = !open;
+  $('toggle').ariaExpanded = String(open);
 };
+$('toggle').onclick = () => openChoices($('choices').hidden);
+for (const event of ['click', 'focusin'])
+  document.addEventListener(event, e => { if (!$('picker').contains(e.target)) openChoices(false); });
+$('picker').onkeydown = e => {
+  if (e.key !== 'Escape' || $('choices').hidden) return;
+  openChoices(false);
+  $('toggle').focus();
+};
+// Closing a dialog gives the focus back to the row, not to a hidden button.
+const openDialog = id => {
+  openChoices(false);
+  $('toggle').focus();
+  $(id).returnValue = '';
+  $(id).showModal();
+};
+const confirmed = (title, yes, act) => {
+  $('confirm-title').textContent = t(title);
+  $('confirm-yes').textContent = t(yes);
+  $('confirm').onclose = () => { if ($('confirm').returnValue === 'ok') act(); };
+  openDialog('confirm');
+};
+$('control-on').onclick = () => confirmed('turn_on_title', 'turn_on', () => post('api/control', { enabled: 'on' }));
+$('manual-stop').onclick = () => {
+  $('toggle').focus();
+  post('api/override', { mode: 'auto' });
+};
+$('manual').onclick = () => {
+  $('modes').innerHTML = MODES.map(mode =>
+    `<label class="opt"><input type="radio" name="mode" value="${mode}" ${state.override === mode ? 'checked' : ''}>${t('mode_' + mode)}<span>${t(`mode_${mode}_sub`)}</span></label>`).join('');
+  $('manual-apply').disabled = true;
+  openDialog('manual-dialog');
+};
+$('modes').onchange = e => { $('manual-apply').disabled = e.target.value === state.override; };
 $('manual-dialog').onclose = () => {
   if ($('manual-dialog').returnValue === 'ok') post('api/override', { mode: $('modes').querySelector(':checked').value });
 };
 $('outage-hours').innerHTML = [1, 2, 4, 8, 12, 24, 48].map(h =>
-  `<option value="${h}" ${h === 4 ? 'selected' : ''}>${t('outage_hours', { hours: h })}</option>`).join('');
+  `<option value="${h}">${t('outage_hours', { hours: h })}</option>`).join('');
 $('outage').onclick = () => {
-  $('outage-start').value = addDays(today(), 1) + 'T08:00';
-  $('outage-dialog').returnValue = '';
-  $('outage-dialog').showModal();
+  const { start, end } = state.outage ?? {};
+  $('outage-title').textContent = t(start ? 'outage_change' : 'outage_title');
+  $('outage-start').value = start ? `${dateOf(start)}T${clock(start)}` : addDays(today(), 1) + 'T08:00';
+  $('outage-hours').value = start ? (end - start) / HOUR : 4;
+  openDialog('outage-dialog');
 };
 $('outage-dialog').onclose = () => {
   if ($('outage-dialog').returnValue === 'ok')
     post('api/outage', { expected: 'on', start: $('outage-start').value, hours: $('outage-hours').value });
 };
-$('outage-note').onclick = e => { if (e.target.id === 'outage-cancel') post('api/outage', { expected: 'off' }); };
+$('outage-clear').onclick = () => confirmed('outage_clear_title', 'outage_clear', () => post('api/outage', { expected: 'off' }));
 $('range').onclick = e => { const r = e.target.dataset.range; if (r) show(r, null); };
 $('tot').onclick = e => {
   const button = e.target.closest('[data-metric]');

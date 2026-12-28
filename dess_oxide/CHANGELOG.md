@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **The control status shows that all is as it should be.** One line with a
+  green check in place of plain text between two large buttons. Manual
+  control and planning for a power cut are behind **Options** on that line.
+  While you control the battery manually, the button back to automatic is
+  there right away.
+- A planned power cut can be changed, and removing it asks first.
+
 ## 0.28.0
 
 - **A new page.** Three views in place of one long page of text and tables.
