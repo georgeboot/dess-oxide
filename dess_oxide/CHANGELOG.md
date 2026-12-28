@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.28.0
 
 - **A new page.** Three views in place of one long page of text and tables.
   **Now** shows what the battery does, the prices and the plan. **History**
