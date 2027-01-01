@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.30.0
 
 - **Own use and exporting have their own colours.** Green when the battery
   only supplies the home, orange when it exports to the grid as well: at the
