@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Own use and exporting have their own colours.** Green when the battery
+  only supplies the home, orange when it exports to the grid as well: at the
+  top, in the chart, in the plan and in the history.
+- The plan values energy for the home at the purchase price. It showed the
+  export price for all discharging, which is lower now that net metering has
+  ended.
+
 ## 0.29.0
 
 - **The control status shows that all is as it should be.** One line with a

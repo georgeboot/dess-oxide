@@ -1,9 +1,9 @@
-/* Blue and orange always describe the battery. Teal is for a healthy
+/* Blue, green and orange always describe the battery. Teal is for a healthy
    system or a positive result, red is reserved for a fault. */
 :root{color-scheme:light dark;
 --bg:light-dark(#fff,#11191f);--ink:light-dark(#132533,#eef4f7);--mut:light-dark(#506271,#acc0cd);
 --line:light-dark(#dce4e9,#344550);--soft:light-dark(#f2f6f8,#1b2832);
---in:light-dark(#176cc7,#68adff);--out:light-dark(#c75010,#ff924e);--idle:light-dark(#81919d,#8496a3);
+--in:light-dark(#176cc7,#68adff);--own:light-dark(#00875f,#3cc191);--out:light-dark(#c75010,#ff924e);--idle:light-dark(#81919d,#8496a3);
 --house:light-dark(#6444cb,#b5a2ff);--sun:light-dark(#b27600,#f7bc43);
 --bad:light-dark(#af2826,#ff9489);--ok:light-dark(#007564,#55d9bf);--loss:light-dark(#805872,#dca6ca)}
 :root[data-theme=light]{color-scheme:light}
@@ -40,11 +40,14 @@ a.btn{display:inline-flex;align-items:center;color:inherit;text-decoration:none}
 .overview{border:1px solid var(--line);border-radius:18px}
 #bat{--accent:var(--idle);display:grid;grid-template-columns:1fr auto;align-items:center;gap:22px 12px;padding:26px 30px 20px;
 border-radius:17px 17px 0 0;background:color-mix(in srgb,var(--accent) 10%,var(--bg))}
+#bat.own{--accent:var(--own)}
 #bat.out{--accent:var(--out)}
 #bat.in{--accent:var(--in)}
 #bat.bad{--accent:var(--bad)}
 #bat h1,#pct{font-weight:800;font-size:clamp(34px,4.7vw,54px);line-height:1.08;letter-spacing:-.04em}
 #bat h1 span{white-space:nowrap}
+#hero-use{margin-top:8px;font-size:17px;font-weight:700}
+#hero-use:not([hidden])+#hero-sub:not(:empty){margin-top:2px}
 #hero-sub:not(:empty){margin-top:8px;font-size:17px;font-weight:550}
 #charge{text-align:right}
 .gauge{width:100%;height:10px;border-radius:4px;background:color-mix(in srgb,var(--accent) 16%,var(--bg));margin:8px 0}
@@ -181,7 +184,7 @@ nav b{font-size:15px}
 nav a{padding:6px 9px;font-size:15px}
 #bat{padding:18px 16px 14px;gap:16px 10px}
 #bat h1,#pct{font-size:clamp(28px,7.6vw,36px)}
-#hero-sub:not(:empty){font-size:14px}
+#hero-use,#hero-sub:not(:empty){font-size:14px}
 #charge{max-width:36vw}
 #usable{font-size:13px}
 #flow{grid-template-columns:repeat(2,1fr);padding-top:12px;gap:10px}

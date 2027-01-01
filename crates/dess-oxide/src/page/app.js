@@ -89,11 +89,15 @@ let failed = false;
 // ---- Charts
 
 // What the battery does; under 100 W it's the inverters' own draw.
-const action = power => power > 0.1 ? 'in' : power < -0.1 ? 'out' : 'idle';
-const ACTION_KEY = { in: 'key_charge', out: 'key_discharge', idle: 'key_idle' };
+// Discharging is for the house alone ('own') unless a real part goes to the
+// grid ('out'). The plan moves energy in steps of 400 W over a quarter hour,
+// so up to there an export is rounding.
+const action = ({ battery, grid }) => battery > 0.1 ? 'in' : battery >= -0.1 ? 'idle' : grid < -0.4 ? 'out' : 'own';
+const ACTION_KEY = { in: 'key_charge', own: 'key_own', out: 'key_export', idle: 'key_idle' };
+const discharges = does => does === 'own' || does === 'out';
 
 const swatch = (color, key) => `<span><i style="background:var(--${color})"></i>${t(key)}</span>`;
-const actionKey = () => swatch('in', 'key_charge') + swatch('out', 'key_discharge') + swatch('idle', 'key_idle');
+const actionKey = () => swatch('in', 'key_charge') + swatch('own', 'key_own') + swatch('out', 'key_export') + swatch('idle', 'key_idle');
 const powerKey = () => swatch('house', 'key_house') + swatch('sun', 'key_solar') + swatch('mut', 'key_grid');
 const separatePrice = s => s.buy != null && s.sell != null && Math.abs(s.buy - s.sell) > 0.0005;
 const sellKey = slots => slots.some(separatePrice) ? swatch('ink', 'key_sell') : '';
@@ -200,7 +204,7 @@ function drawQuarters(svg, read, slots, { now = 0, power, compare, shades = [] }
   for (const s of slots) {
     if (s.buy == null) continue;
     const from = priceY(Math.max(s.buy, 0)), to = priceY(Math.min(s.buy, 0));
-    const fill = s.faded ? 'url(#manual-price)' : `var(--${action(s.battery)})`;
+    const fill = s.faded ? 'url(#manual-price)' : `var(--${action(s)})`;
     out += `<rect x="${x(s.t)}" y="${from}" width="${Math.max(barWidth - between, 0.8)}" height="${Math.max(to - from, 1)}" fill="${fill}" opacity="${s.estimated ? 0.45 : 1}"/>`;
   }
   if (slots.some(separatePrice)) out += path(s => s.sell, priceY, 'stroke="var(--ink)" stroke-width="1.5"', true);
@@ -276,7 +280,7 @@ function drawQuarters(svg, read, slots, { now = 0, power, compare, shades = [] }
       return i;
     },
     show(i) {
-      const s = slots[i], does = action(s.battery);
+      const s = slots[i], does = action(s);
       cursor.setAttribute('x1', x(s.t + QUARTER / 2));
       cursor.setAttribute('x2', x(s.t + QUARTER / 2));
       cursor.setAttribute('visibility', 'visible');
@@ -284,7 +288,8 @@ function drawQuarters(svg, read, slots, { now = 0, power, compare, shades = [] }
       const parts = [s.estimated ? t('read_forecast_price', { price }) : price];
       if (separatePrice(s)) parts.push(t('read_sell', { price: eur(s.sell, 3) }));
       if (!s.faded) {
-        parts.push(does === 'idle' ? t(s.bypass ? 'key_bypass' : 'key_idle') : `${t(ACTION_KEY[does])} ${kw(s.battery)}`);
+        parts.push(does === 'idle' ? t(s.bypass ? 'key_bypass' : 'key_idle') : does === 'in' ? `${t('key_charge')} ${kw(s.battery)}`
+          : t(does === 'own' ? 'read_own' : 'read_export', { power: kw(s.battery) }));
         if (s.soc != null) parts.push(t(s.planned ? 'read_battery_end' : 'read_battery', { soc: num(s.soc, 0) }));
         if (power) {
           const pair = key => t('key_' + (key === 'pv' ? 'solar' : 'house')) + ' ' + kw(Math.max(0, s[key])) +
@@ -342,7 +347,7 @@ function actions(plan) {
   const runs = [];
   for (const s of plan) {
     if (s.faded || s.t + QUARTER <= state.now) continue;
-    const does = action(s.battery);
+    const does = action(s);
     let run = runs.at(-1);
     if (!run || run.does !== does || run.end !== s.t) {
       run = { does, start: s.t, energy: 0, money: 0, estimated: false };
@@ -351,7 +356,8 @@ function actions(plan) {
     const energy = Math.abs(s.battery) / 4;
     run.end = s.t + QUARTER;
     run.energy += energy;
-    run.money += (does === 'in' ? s.buy : s.sell) * energy;
+    // What the house uses doesn't have to be bought.
+    run.money += (does === 'out' ? s.sell : s.buy) * energy;
     run.estimated ||= s.estimated;
   }
   return runs;
@@ -447,15 +453,17 @@ function drawNow() {
 
 function drawStatus() {
   const { live, soc, control, override, outage } = state;
-  const does = live ? action(live.battery) : 'idle';
+  const does = live ? action(live) : 'idle';
   const bar = $('bat');
   bar.className = !live || cut() ? 'bad' : does;
   bar.style.setProperty('--soc', Math.max(0, Math.min(100, soc ?? 0)) + '%');
   const title = !live ? t('hero_no_victron') : cut() ? t('hero_power_cut')
-    : t({ in: 'hero_charging', out: 'hero_discharging', idle: 'hero_idle' }[does], { power: `<span>${kw(live.battery)}</span>` });
+    : t({ in: 'hero_charging', own: 'hero_discharging', out: 'hero_discharging', idle: 'hero_idle' }[does], { power: `<span>${kw(live.battery)}</span>` });
   $('hero').innerHTML = title;
+  $('hero-use').hidden = !live || cut() || !discharges(does);
+  $('hero-use').textContent = t(does === 'out' ? 'hero_export' : 'hero_own');
   $('hero-sub').textContent = !live ? t('hero_no_victron_sub') : cut()
-    ? (does === 'idle' ? t('hero_power_cut_sub') : t('cut_power', { action: t(ACTION_KEY[does]), power: kw(live.battery) }))
+    ? (does === 'idle' ? t('hero_power_cut_sub') : t('cut_power', { action: t(does === 'in' ? 'key_charge' : 'key_discharge'), power: kw(live.battery) }))
     : untilText(does);
   // When the GX goes offline, soc can be the starting value of an old plan.
   $('charge').hidden = !live || soc == null;
@@ -524,7 +532,7 @@ function untilText(does) {
   if (!auto() || !timeline) return fallback;
   const [current, next] = actions(timeline.plan);
   if (!current || current.start > state.now) return fallback;
-  if (current.does !== does) return t('plan_now', { action: t(ACTION_KEY[current.does]) });
+  if (current.does !== does && !(discharges(does) && discharges(current.does))) return t('plan_now', { action: t(ACTION_KEY[current.does]) });
   if (!next || next.start !== current.end) return fallback;
   const time = dateOf(next.start) === today() ? clock(next.start) : dayClock(next.start);
   return t('hero_next', { time, action: t(ACTION_KEY[next.does]) });
