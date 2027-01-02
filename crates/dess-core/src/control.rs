@@ -19,6 +19,10 @@ use crate::units::{WattHours, Watts};
 /// Candidate battery powers are this far apart.
 const STEP_W: f64 = 100.0;
 
+/// What storing surplus solar power has to gain over bypass, in euro per
+/// hour, before it's worth leaving bypass for.
+const MIN_SURPLUS_GAIN: f64 = 0.01;
+
 /// What is happening right now.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Measured {
@@ -41,6 +45,8 @@ pub struct Decision {
     pub pv_on: bool,
     /// Bypass instead: the battery idle, the grid passing through.
     pub bypass: bool,
+    /// Solar power is left over, and storing it beats the plan's bypass.
+    pub store_surplus: bool,
 }
 
 /// The best battery power now, or `None` if `now` isn't in the plan.
@@ -67,7 +73,13 @@ pub fn decide(
     // Not held to the charge taper: a nearly full battery takes what it
     // takes, and the setpoint it then doesn't reach is how the taper is
     // measured. `BatteryModel::accepted_ac` is what it takes.
-    let (best, _) = stage.best(energy, measured.load.0, measured.pv.0);
+    let (load, pv) = (measured.load.0, measured.pv.0);
+    let (best, cost) = stage.best(energy, load, pv);
+    let store_surplus = best > 0.0
+        && pv > load
+        && battery.bypass_draw.is_some_and(|draw| {
+            stage.cost(energy, load + draw.0 - pv, 0.0) - cost > MIN_SURPLUS_GAIN * hours
+        });
     Some(Decision {
         battery_ac: Watts(best),
         // The grid power the decision was costed at: the measured loads don't
@@ -75,6 +87,7 @@ pub fn decide(
         setpoint: Watts(measured.load.0 + battery.standby.0 + best - measured.pv.0),
         pv_on: plan.slots[t].pv_on,
         bypass: false,
+        store_surplus,
     })
 }
 
@@ -136,30 +149,35 @@ struct Stage<'a> {
 }
 
 impl Stage<'_> {
-    /// The cheapest battery AC power at a constant load and PV, starting at
-    /// `energy` Wh, and its cost including the plan's cost-to-go.
-    fn best(&self, energy: f64, load: f64, pv: f64) -> (f64, f64) {
+    /// The cost of `grid` W (positive = import) and `ac` W into the battery
+    /// for the rest of the slot, including the plan's cost-to-go.
+    fn cost(&self, energy: f64, grid: f64, ac: f64) -> f64 {
         let (battery, settings, hours) = (self.battery, self.settings, self.hours);
         let capacity = battery.capacity.0;
         let planned = &self.plan.slots[self.t];
         let prices = planned.prices;
-        let cost = |ac: f64| {
-            let dc = battery.dc_for_ac(Watts(ac)).0;
-            let end = (energy + dc * hours).clamp(0.0, capacity);
-            let grid = load + battery.standby.0 + ac - pv;
-            let (import, export) = (grid.max(0.0), (-grid).max(0.0));
-            let excess = (import - settings.max_import.0).max(0.0)
-                + (export - settings.max_export.0).max(0.0);
-            let ceiling = settings.max_soc.clamp(0.0, 100.0) / 100.0 * capacity;
-            let shortfall = (self.floor - end).max(0.0) + (end - ceiling).max(0.0);
-            (prices.buy.0 * import - prices.sell.0 * export) * hours / 1000.0
-                + settings.wear_cost.0 * dc.abs() * hours / 1000.0
-                + settings.grid_excess_penalty.0 * excess * hours / 1000.0
-                + settings.shortfall_penalty.0 * shortfall / 1000.0
-                + self
-                    .plan
-                    .cost_to_go(self.t + 1, WattHours(end), planned.pv_on)
-        };
+        let dc = battery.dc_for_ac(Watts(ac)).0;
+        let end = (energy + dc * hours).clamp(0.0, capacity);
+        let (import, export) = (grid.max(0.0), (-grid).max(0.0));
+        let excess =
+            (import - settings.max_import.0).max(0.0) + (export - settings.max_export.0).max(0.0);
+        let ceiling = settings.max_soc.clamp(0.0, 100.0) / 100.0 * capacity;
+        let shortfall = (self.floor - end).max(0.0) + (end - ceiling).max(0.0);
+        (prices.buy.0 * import - prices.sell.0 * export) * hours / 1000.0
+            + settings.wear_cost.0 * dc.abs() * hours / 1000.0
+            + settings.grid_excess_penalty.0 * excess * hours / 1000.0
+            + settings.shortfall_penalty.0 * shortfall / 1000.0
+            + self
+                .plan
+                .cost_to_go(self.t + 1, WattHours(end), planned.pv_on)
+    }
+
+    /// The cheapest battery AC power at a constant load and PV, starting at
+    /// `energy` Wh, and its cost including the plan's cost-to-go.
+    fn best(&self, energy: f64, load: f64, pv: f64) -> (f64, f64) {
+        let (battery, hours) = (self.battery, self.hours);
+        let capacity = battery.capacity.0;
+        let cost = |ac: f64| self.cost(energy, load + battery.standby.0 + ac - pv, ac);
 
         // Only powers that stay within the battery's range this slot.
         let max_charge = battery
@@ -363,6 +381,35 @@ mod tests {
         assert!((costs(false, -9.0) - drawing).abs() < 1e-9);
         // Production does go away.
         assert!((costs(false, 3000.0) - costs(false, 0.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn surplus_sun_is_worth_leaving_bypass_for() {
+        // The plan expects no sun, so the battery holds in bypass. Stored
+        // energy is worth about the later price, far above the sell price.
+        let p = make(&[(0.28, 0.14), (0.28, 0.14), (0.30, 0.16)], 1000.0, 0.0);
+        assert!(p.slots[0].bypass, "{:?}", p.slots[0]);
+        let at = |load: f64, pv: f64, settings: &PlannerSettings| {
+            let now = start() + jiff::SignedDuration::from_mins(2);
+            let measured = Measured {
+                load: Watts(load),
+                pv: Watts(pv),
+                soc_pct: 0.0,
+            };
+            decide(&p, &battery(), settings, 0.0, now, measured).unwrap()
+        };
+        let sunny = at(1000.0, 2900.0, &settings());
+        assert!(sunny.store_surplus && sunny.battery_ac.0 > 1500.0);
+        assert!(sunny.setpoint.0.abs() <= 100.0, "{sunny:?}");
+        // No surplus, or less than the inverters' extra draw outside bypass.
+        assert!(!at(1000.0, 900.0, &settings()).store_surplus);
+        assert!(!at(1000.0, 1040.0, &settings()).store_surplus);
+        // Wear that costs more than storing brings in.
+        let worn = PlannerSettings {
+            wear_cost: EurPerKwh(0.20),
+            ..settings()
+        };
+        assert!(!at(1000.0, 2900.0, &worn).store_surplus);
     }
 
     #[test]

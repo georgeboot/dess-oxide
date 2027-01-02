@@ -72,9 +72,6 @@ pub fn replay(
             .as_ref()
             .and_then(|p| p.slots.iter().find(|s| s.slot == h.slot));
         let planned_pv = planned.is_none_or(|s| s.pv_on);
-        // A bypass slot runs in bypass whatever happens, as the executor
-        // does; the others follow the policy.
-        let bypass = planned.filter(|s| s.bypass).and(battery.bypass_draw);
         // Switching PV off removes production only, not the PV inverter's
         // own draw (negative PV).
         let pv = if planned_pv {
@@ -87,12 +84,16 @@ pub fn replay(
             pv,
             soc_pct: soc,
         };
-        let ac = plan
-            .as_ref()
+        let decision = plan.as_ref().and_then(|p| {
+            control::decide(p, battery, settings, min_soc_pct, h.slot.start(), measured)
+        });
+        // A bypass slot runs in bypass unless there's surplus sun worth
+        // storing, as the executor does; the others follow the policy.
+        let bypass = planned
+            .filter(|s| s.bypass && !decision.is_some_and(|d| d.store_surplus))
+            .and(battery.bypass_draw);
+        let ac = decision
             .filter(|_| bypass.is_none())
-            .and_then(|p| {
-                control::decide(p, battery, settings, min_soc_pct, h.slot.start(), measured)
-            })
             .map_or(0.0, |d| d.battery_ac.0);
         let hours = 0.25;
         // The policy asks; a nearly full battery takes less.
@@ -304,6 +305,31 @@ mod tests {
         let held = replay(one, &tapered, &s, 10.0, 90.0);
         assert!((held.soc_end - 92.45).abs() < 0.05, "{}", held.soc_end);
         assert!(held.cost < free.cost);
+    }
+
+    #[test]
+    fn unexpected_sun_is_stored_in_a_bypass_slot() {
+        // Nothing to do at a flat price, so the plan is bypass all day. The
+        // sun it didn't expect is worth more stored than sold.
+        let mut h = history(1000.0);
+        for slot in &mut h {
+            slot.forecasts = slot.forecasts.take().filter(|f| f.len() == 96);
+            let flat = SlotPrices {
+                buy: EurPerKwh(0.28),
+                sell: EurPerKwh(0.05),
+            };
+            slot.prices = flat;
+            for f in slot.forecasts.iter_mut().flatten() {
+                f.prices = flat;
+            }
+        }
+        let (b, s) = (battery(), settings());
+        h.truncate(1);
+        let cloudy = replay(&h, &b, &s, 10.0, 10.0);
+        assert!((cloudy.soc_end - 10.0).abs() < 1e-9, "{cloudy:?}");
+        h[0].pv = Watts(3000.0);
+        let sunny = replay(&h, &b, &s, 10.0, 10.0);
+        assert!(sunny.soc_end > 14.0, "{sunny:?}");
     }
 
     #[test]

@@ -25,6 +25,10 @@ use crate::config::RelayAction;
 use crate::planning::lock;
 use crate::run::Shared;
 
+/// How long surplus sun has to be worth storing before bypass ends for it:
+/// the mode is a stored setting, not something to switch for every cloud.
+const SURPLUS_LASTS: SignedDuration = SignedDuration::from_secs(60);
+
 /// The page switch, stored in the settings table.
 pub const SWITCH: &str = "control_enabled";
 /// Write the setpoint when it moves this much, or at least this often.
@@ -350,6 +354,7 @@ fn evaluate(
         decision.setpoint =
             Watts(measured.load.0 + view.battery.standby.0 + battery_ac - measured.pv.0);
         decision.bypass = bypass_available && mode == Override::Hold;
+        decision.store_surplus = false;
     }
     let limit = |w: f64| w.clamp(-view.settings.max_export.0, view.settings.max_import.0);
     decision.setpoint = Watts(limit(decision.setpoint.0));
@@ -361,8 +366,11 @@ struct State {
     active: bool,
     /// We have ESS in external control (bypass).
     bypass: bool,
-    /// Bypass or not is settled once per slot: the mode is a stored setting.
+    /// Bypass or not in this slot. Settled at its start, as the mode is a
+    /// stored setting; lasting surplus sun can still end bypass, once.
     slot_mode: Option<(dess_core::Slot, bool)>,
+    /// Since when storing surplus sun has beaten bypass, without a break.
+    surplus_since: Option<Timestamp>,
     /// What we last wrote, and when.
     written: Option<(f64, std::time::Instant)>,
     relay_closed: Option<bool>,
@@ -395,8 +403,27 @@ impl State {
         }
     }
 
-    /// Carries out a decision; returns what was actually done (bypass is
-    /// settled at the first decision of each slot).
+    /// Whether to be in bypass now: as planned at the slot's first decision,
+    /// until surplus sun has been worth storing for a while. Bypass doesn't
+    /// come back within the slot, and doesn't start while that sun lasts.
+    fn settle_bypass(&mut self, decision: &Decision, now: Timestamp) -> bool {
+        let slot = dess_core::Slot::containing(now);
+        self.surplus_since = decision
+            .store_surplus
+            .then(|| self.surplus_since.unwrap_or(now));
+        let lasting = self
+            .surplus_since
+            .is_some_and(|since| now.duration_since(since) >= SURPLUS_LASTS);
+        let settled = match self.slot_mode {
+            Some((s, bypass)) if s == slot => bypass,
+            _ => decision.bypass,
+        };
+        let bypass = settled && !lasting;
+        self.slot_mode = Some((slot, bypass));
+        bypass
+    }
+
+    /// Carries out a decision; returns what was actually done.
     async fn apply(
         &mut self,
         writer: &Writer<'_>,
@@ -404,14 +431,7 @@ impl State {
         mut decision: Decision,
         now: Timestamp,
     ) -> Decision {
-        let slot = dess_core::Slot::containing(now);
-        let bypass = match self.slot_mode {
-            Some((s, bypass)) if s == slot => bypass,
-            _ => {
-                self.slot_mode = Some((slot, decision.bypass));
-                decision.bypass
-            }
-        };
+        let bypass = self.settle_bypass(&decision, now);
         decision.bypass = bypass;
         if bypass {
             decision.battery_ac = Watts::ZERO;
@@ -499,6 +519,7 @@ impl State {
             self.leave_bypass(writer, shared).await;
         }
         self.slot_mode = None;
+        self.surplus_since = None;
         if let Err(error) = writer.set_setpoint(None).await {
             error!(%error, "releasing the setpoint override");
         }
@@ -594,6 +615,41 @@ mod tests {
         for mode in Override::ALL {
             assert_eq!(Override::from_key(mode.key()), Some(mode));
         }
+    }
+
+    #[test]
+    fn lasting_sun_ends_bypass_once_per_slot() {
+        let start: Timestamp = "2027-01-02T11:15:00Z".parse().unwrap();
+        let mut state = State::default();
+        let mut at = |second: i64, planned: bool, store_surplus: bool| {
+            let decision = Decision {
+                battery_ac: Watts(0.0),
+                setpoint: Watts(0.0),
+                pv_on: true,
+                bypass: planned,
+                store_surplus,
+            };
+            state.settle_bypass(&decision, start + SignedDuration::from_secs(second))
+        };
+        assert!(at(0, true, false));
+        // A minute of sun, not a flash between two clouds.
+        assert!(at(10, true, true));
+        assert!(at(60, true, true));
+        assert!(at(65, true, false));
+        assert!(at(70, true, true));
+        assert!(at(129, true, true));
+        assert!(!at(130, true, true));
+        // A cloud doesn't bring bypass back within the slot.
+        assert!(!at(200, true, false));
+        assert!(!at(850, true, true));
+        // The sun lasts into the next slot: no bypass to begin with.
+        assert!(!at(910, true, true));
+        // Gone at the start of the one after: bypass as planned.
+        assert!(!at(1799, true, false));
+        assert!(at(1800, true, false));
+        // A slot that wasn't planned as bypass doesn't become one.
+        assert!(!at(2700, false, false));
+        assert!(!at(2710, true, false));
     }
 
     #[test]

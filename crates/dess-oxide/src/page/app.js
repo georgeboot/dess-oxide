@@ -92,12 +92,26 @@ let failed = false;
 // Discharging is for the house alone ('own') unless a real part goes to the
 // grid ('out'). The plan moves energy in steps of 400 W over a quarter hour,
 // so up to there an export is rounding.
-const action = ({ battery, grid }) => battery > 0.1 ? 'in' : battery >= -0.1 ? 'idle' : grid < -0.4 ? 'out' : 'own';
-const ACTION_KEY = { in: 'key_charge', own: 'key_own', out: 'key_export', idle: 'key_idle' };
-const discharges = does => does === 'own' || does === 'out';
+// Charging is from surplus solar ('solar') unless most of it is bought ('in').
+const bought = ({ battery, grid }) => Math.max(0, Math.min(battery, grid));
+const action = s => s.battery > 0.1 ? (bought(s) > s.battery / 2 ? 'in' : 'solar')
+  : s.battery >= -0.1 ? 'idle' : s.grid < -0.4 ? 'out' : 'own';
+const ACTION_KEY = { solar: 'key_store', in: 'key_buy', own: 'key_own', out: 'key_export', idle: 'key_idle' };
+const READ_KEY = { solar: 'read_store', in: 'read_buy', own: 'read_own', out: 'read_export' };
+const USE_KEY = { solar: 'hero_store', in: 'hero_buy', own: 'hero_own', out: 'hero_export' };
+const DIRECTION = { solar: 1, in: 1, own: -1, out: -1, idle: 0 };
+// What the battery's energy is worth in a slot, €/kWh: bought energy and what
+// the house doesn't have to buy at the purchase price, solar power that isn't
+// sold and what's exported at the export price.
+const worth = s => {
+  const does = action(s);
+  if (DIRECTION[does] < 0) return does === 'out' ? s.sell : s.buy;
+  const share = bought(s) / s.battery;
+  return share * s.buy + (1 - share) * s.sell;
+};
 
 const swatch = (color, key) => `<span><i style="background:var(--${color})"></i>${t(key)}</span>`;
-const actionKey = () => swatch('in', 'key_charge') + swatch('own', 'key_own') + swatch('out', 'key_export') + swatch('idle', 'key_idle');
+const actionKey = () => swatch('solar', 'key_store') + swatch('in', 'key_buy') + swatch('own', 'key_own') + swatch('out', 'key_export') + swatch('idle', 'key_idle');
 const powerKey = () => swatch('house', 'key_house') + swatch('sun', 'key_solar') + swatch('mut', 'key_grid');
 const separatePrice = s => s.buy != null && s.sell != null && Math.abs(s.buy - s.sell) > 0.0005;
 const sellKey = slots => slots.some(separatePrice) ? swatch('ink', 'key_sell') : '';
@@ -288,8 +302,7 @@ function drawQuarters(svg, read, slots, { now = 0, power, compare, shades = [] }
       const parts = [s.estimated ? t('read_forecast_price', { price }) : price];
       if (separatePrice(s)) parts.push(t('read_sell', { price: eur(s.sell, 3) }));
       if (!s.faded) {
-        parts.push(does === 'idle' ? t(s.bypass ? 'key_bypass' : 'key_idle') : does === 'in' ? `${t('key_charge')} ${kw(s.battery)}`
-          : t(does === 'own' ? 'read_own' : 'read_export', { power: kw(s.battery) }));
+        parts.push(does === 'idle' ? t(s.bypass ? 'key_bypass' : 'key_idle') : t(READ_KEY[does], { power: kw(s.battery) }));
         if (s.soc != null) parts.push(t(s.planned ? 'read_battery_end' : 'read_battery', { soc: num(s.soc, 0) }));
         if (power) {
           const pair = key => t('key_' + (key === 'pv' ? 'solar' : 'house')) + ' ' + kw(Math.max(0, s[key])) +
@@ -350,14 +363,14 @@ function actions(plan) {
     const does = action(s);
     let run = runs.at(-1);
     if (!run || run.does !== does || run.end !== s.t) {
-      run = { does, start: s.t, energy: 0, money: 0, estimated: false };
+      run = { does, start: s.t, energy: 0, bought: 0, money: 0, estimated: false };
       runs.push(run);
     }
     const energy = Math.abs(s.battery) / 4;
     run.end = s.t + QUARTER;
     run.energy += energy;
-    // What the house uses doesn't have to be bought.
-    run.money += (does === 'out' ? s.sell : s.buy) * energy;
+    if (does !== 'idle') run.money += worth(s) * energy;
+    if (DIRECTION[does] > 0) run.bought += bought(s) / 4;
     run.estimated ||= s.estimated;
   }
   return runs;
@@ -376,6 +389,7 @@ function periods(plan) {
     } else if (last?.pauses.at(-1)?.end === r.start) {
       last.end = r.end;
       last.energy += r.energy;
+      last.bought += r.bought;
       last.money += r.money;
       last.estimated ||= r.estimated;
     } else list.push({ ...r, pauses: [] });
@@ -399,7 +413,10 @@ function drawSchedule(plan) {
   more.hidden = runs.length <= 5;
   more.textContent = t(expanded ? 'next_less' : 'next_more');
   $('next').innerHTML = runs.slice(0, expanded ? runs.length : 5).map(r => {
-    const price = r.does === 'idle' ? '' : t('next_amount', {
+    // Up to a tenth from the other source is rounding in the plan.
+    const share = r.bought / r.energy;
+    const key = DIRECTION[r.does] <= 0 || share > 0.9 ? 'next_amount' : share > 0.1 ? 'next_amount_mix' : 'next_amount_store';
+    const price = r.does === 'idle' ? '' : t(key, {
       energy: kwh(r.energy), price: eur(r.money / r.energy),
     });
     const [pause] = r.pauses;
@@ -458,12 +475,12 @@ function drawStatus() {
   bar.className = !live || cut() ? 'bad' : does;
   bar.style.setProperty('--soc', Math.max(0, Math.min(100, soc ?? 0)) + '%');
   const title = !live ? t('hero_no_victron') : cut() ? t('hero_power_cut')
-    : t({ in: 'hero_charging', own: 'hero_discharging', out: 'hero_discharging', idle: 'hero_idle' }[does], { power: `<span>${kw(live.battery)}</span>` });
+    : t({ 1: 'hero_charging', '-1': 'hero_discharging', 0: 'hero_idle' }[DIRECTION[does]], { power: `<span>${kw(live.battery)}</span>` });
   $('hero').innerHTML = title;
-  $('hero-use').hidden = !live || cut() || !discharges(does);
-  $('hero-use').textContent = t(does === 'out' ? 'hero_export' : 'hero_own');
+  $('hero-use').hidden = !live || cut() || does === 'idle';
+  if (does !== 'idle') $('hero-use').textContent = t(USE_KEY[does]);
   $('hero-sub').textContent = !live ? t('hero_no_victron_sub') : cut()
-    ? (does === 'idle' ? t('hero_power_cut_sub') : t('cut_power', { action: t(does === 'in' ? 'key_charge' : 'key_discharge'), power: kw(live.battery) }))
+    ? (does === 'idle' ? t('hero_power_cut_sub') : t('cut_power', { action: t(DIRECTION[does] > 0 ? 'key_charge' : 'key_discharge'), power: kw(live.battery) }))
     : untilText(does);
   // When the GX goes offline, soc can be the starting value of an old plan.
   $('charge').hidden = !live || soc == null;
@@ -532,8 +549,8 @@ function untilText(does) {
   if (!auto() || !timeline) return fallback;
   const [current, next] = actions(timeline.plan);
   if (!current || current.start > state.now) return fallback;
-  if (current.does !== does && !(discharges(does) && discharges(current.does))) return t('plan_now', { action: t(ACTION_KEY[current.does]) });
-  if (!next || next.start !== current.end) return fallback;
+  if (DIRECTION[current.does] !== DIRECTION[does]) return t('plan_now', { action: t(ACTION_KEY[current.does]) });
+  if (!next || next.start !== current.end || next.does === does) return fallback;
   const time = dateOf(next.start) === today() ? clock(next.start) : dayClock(next.start);
   return t('hero_next', { time, action: t(ACTION_KEY[next.does]) });
 }

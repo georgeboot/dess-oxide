@@ -20,7 +20,8 @@ the stored setting) and switches the PV relay per quarter hour. When the
 battery has nothing worthwhile to do in a quarter hour, it puts ESS in
 **bypass** instead (external control: the battery idle, the grid passing
 through), as DAO does: the inverters then draw less than when ESS idles,
-so the plan doesn't trickle-charge or trickle-discharge. It releases control
+so the plan doesn't trickle-charge or trickle-discharge. Bypass ends early
+when there's more sun than expected and storing it pays. It releases control
 back to plain ESS (regulating the grid again) whenever:
 - the switch goes off;
 - the Victron Dynamic ESS is enabled;
@@ -111,7 +112,7 @@ grid:
   max_import_kw: 17
   max_export_kw: 17
 battery:
-  wear_cost_eur_per_kwh: 0
+  wear_cost_eur_per_kwh: 0  # per kWh in and again per kWh out, see below
   max_soc: 100              # the highest SoC to plan for
 prices:
   area: NL
@@ -152,6 +153,13 @@ weather_station:            # optional: a local station in HA, such as an Ecowit
 language: auto              # the page's language: auto (Home Assistant's), en or nl
 ned_api_key: ""             # optional: a free key from ned.nl, for better price forecasts
 ```
+
+**`wear_cost_eur_per_kwh`** is what you count for the battery's wear. It's
+charged for every kWh that goes into the battery and again for every kWh
+that comes out, so a round trip costs about twice this value. If you know
+the cost per full cycle, divide it by the capacity and then by two: €1.60
+per cycle of a 49 kWh battery is €0.033 per kWh stored, so fill in 0.016.
+Leave the losses out: dess-oxide measures those and adds them itself.
 
 **`history`** gives the forecasts real history on day one. dess-oxide
 copies these sensors' hourly statistics from Home Assistant: up to three

@@ -1,9 +1,9 @@
-/* Blue, green and orange always describe the battery. Teal is for a healthy
+/* Yellow, blue, green and orange always describe the battery. Teal is for a healthy
    system or a positive result, red is reserved for a fault. */
 :root{color-scheme:light dark;
 --bg:light-dark(#fff,#11191f);--ink:light-dark(#132533,#eef4f7);--mut:light-dark(#506271,#acc0cd);
 --line:light-dark(#dce4e9,#344550);--soft:light-dark(#f2f6f8,#1b2832);
---in:light-dark(#176cc7,#68adff);--own:light-dark(#00875f,#3cc191);--out:light-dark(#c75010,#ff924e);--idle:light-dark(#81919d,#8496a3);
+--solar:light-dark(#d9a400,#ffd84d);--in:light-dark(#176cc7,#68adff);--own:light-dark(#00875f,#3cc191);--out:light-dark(#c75010,#ff924e);--idle:light-dark(#81919d,#8496a3);
 --house:light-dark(#6444cb,#b5a2ff);--sun:light-dark(#b27600,#f7bc43);
 --bad:light-dark(#af2826,#ff9489);--ok:light-dark(#007564,#55d9bf);--loss:light-dark(#805872,#dca6ca)}
 :root[data-theme=light]{color-scheme:light}
@@ -42,6 +42,7 @@ a.btn{display:inline-flex;align-items:center;color:inherit;text-decoration:none}
 border-radius:17px 17px 0 0;background:color-mix(in srgb,var(--accent) 10%,var(--bg))}
 #bat.own{--accent:var(--own)}
 #bat.out{--accent:var(--out)}
+#bat.solar{--accent:var(--solar)}
 #bat.in{--accent:var(--in)}
 #bat.bad{--accent:var(--bad)}
 #bat h1,#pct{font-weight:800;font-size:clamp(34px,4.7vw,54px);line-height:1.08;letter-spacing:-.04em}

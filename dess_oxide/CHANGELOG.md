@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **Unexpected sun goes into the battery, also during bypass.** Whether to
+  be in bypass was settled for the whole quarter hour from the forecast. With
+  more sun than expected, the surplus went to the grid even when storing it
+  was worth more. Bypass now ends once such a surplus has lasted a minute.
+- **Charging from your solar panels and from the grid have their own
+  colours,** yellow and blue. In the plan, stored solar power counts at the
+  export price you give up; it showed the purchase price for all charging.
+- The documentation explains the battery's wear cost: it counts per kWh in
+  and again per kWh out.
+
 ## 0.30.0
 
 - **Own use and exporting have their own colours.** Green when the battery
