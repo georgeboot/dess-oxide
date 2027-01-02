@@ -141,15 +141,18 @@ pub fn timeline(shared: &Shared, now: Timestamp) -> anyhow::Result<Value> {
         })
         .collect();
     let month = now.to_zoned(shared.tz.clone()).date().first_of_month();
-    let month_saved: f64 = days(shared, now)?
+    // The rounded days, as the history adds them up.
+    let (month_cost, month_saved) = days(shared, now)?
         .iter()
         .filter(|d| d.date >= month)
-        .map(|d| d.saved)
-        .sum();
+        .fold((0.0, 0.0), |(cost, saved), d| {
+            (cost + d.totals.cost, saved + d.totals.saved)
+        });
     let cheapest = *shared.cheapest_start.borrow();
     Ok(json!({
         "past": past.slots,
         "plan": plan,
+        "month_cost": round(month_cost, 2),
         "month_saved": round(month_saved, 2),
         "cheapest_start": cheapest.map(|c| c.start.as_second()),
         "cheapest_hours": shared.config.cheapest_start.hours,
@@ -206,6 +209,8 @@ struct MeasuredSlot {
 
 #[derive(Debug, Default, Clone, Copy, Serialize)]
 struct Totals {
+    /// What the grid cost, less what it paid: without standing charges.
+    cost: f64,
     saved: f64,
     house: f64,
     pv: f64,
@@ -214,8 +219,9 @@ struct Totals {
 }
 
 impl Totals {
-    fn add(&mut self, slot: &RecordedSlot, saved: f64) {
-        self.saved += saved;
+    fn add(&mut self, slot: &RecordedSlot, result: Outcome) {
+        self.cost += result.cost;
+        self.saved += result.saved;
         self.house += slot.flows.load.0 / 1000.0;
         self.pv += slot.flows.pv.0 / 1000.0;
         self.import += slot.flows.import.0 / 1000.0;
@@ -224,6 +230,7 @@ impl Totals {
 
     fn rounded(self) -> Self {
         Self {
+            cost: round(self.cost, 2),
             saved: round(self.saved, 2),
             house: round(self.house, 2),
             pv: round(self.pv, 2),
@@ -238,15 +245,15 @@ fn measured(shared: &Shared, store: &Store, from: Slot, until: Slot) -> anyhow::
     let before = Slot::containing(from.start() - SignedDuration::from_mins(15));
     let recorded = store.recorded(before, until)?;
     let spot = store.prices(before, until)?;
-    let saved = saved(&recorded, &spot, shared.tariff.as_ref(), stock(shared));
+    let outcomes = outcomes(&recorded, &spot, shared.tariff.as_ref(), stock(shared));
     let mut totals = Totals::default();
     let mut slots = Vec::new();
-    for (slot, saved) in recorded.iter().zip(saved) {
+    for (slot, outcome) in recorded.iter().zip(outcomes) {
         let f = &slot.flows;
         if f.slot < from {
             continue;
         }
-        totals.add(slot, saved);
+        totals.add(slot, outcome);
         let prices = shared
             .tariff
             .as_ref()
@@ -282,16 +289,22 @@ fn stock(shared: &Shared) -> Option<(f64, f64)> {
         .map(|v| (v.battery.capacity.0 / 1000.0, v.min_soc))
 }
 
-/// What the battery saved in each slot against having none: the difference
-/// in what the grid cost, plus the change in what the stored energy is
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct Outcome {
+    cost: f64,
+    saved: f64,
+}
+
+/// What the grid cost in each slot, and what the battery saved against
+/// having none: the difference in what the grid cost, plus the change in what the stored energy is
 /// worth. Without the latter a day of charging for tomorrow looks like a
 /// loss. It's worth what the plan in effect put on it.
-fn saved(
+fn outcomes(
     slots: &[RecordedSlot],
     spot: &BTreeMap<Slot, EurPerKwh>,
     tariff: Option<&Tariff>,
     stock: Option<(f64, f64)>,
-) -> Vec<f64> {
+) -> Vec<Outcome> {
     let worth = |soc: f64, value: f64| {
         stock.map_or(0.0, |(capacity, reserve)| {
             (soc - reserve).max(0.0) / 100.0 * capacity * value
@@ -312,11 +325,13 @@ fn saved(
             let now_held = worth(slot.flows.soc_end, value);
             let change = now_held - held;
             last = Some((slot.flows.slot.next(), now_held));
-            let cash = tariff.map_or(0.0, |tariff| {
-                let m = crate::planning::money(&[slot.flows], spot, tariff);
-                m.without_battery - m.actual
-            });
-            cash + change
+            let money = tariff
+                .map(|tariff| crate::planning::money(&[slot.flows], spot, tariff))
+                .unwrap_or_default();
+            Outcome {
+                cost: money.actual,
+                saved: money.without_battery - money.actual + change,
+            }
         })
         .collect()
 }
@@ -326,8 +341,6 @@ pub struct Day {
     pub date: Date,
     #[serde(flatten)]
     totals: Totals,
-    #[serde(skip)]
-    saved: f64,
 }
 
 /// Every recorded day. Going through all recordings takes a moment, so the
@@ -346,10 +359,10 @@ pub fn days(shared: &Shared, now: Timestamp) -> anyhow::Result<Arc<Vec<Day>>> {
     if let Some(first) = store.first_recorded()? {
         let recorded = store.recorded(first, slot.next())?;
         let spot = store.prices(first, slot.next())?;
-        let saved = saved(&recorded, &spot, shared.tariff.as_ref(), stock);
-        for (slot, saved) in recorded.iter().zip(saved) {
+        let outcomes = outcomes(&recorded, &spot, shared.tariff.as_ref(), stock);
+        for (slot, outcome) in recorded.iter().zip(outcomes) {
             let date = slot.flows.slot.start().to_zoned(shared.tz.clone()).date();
-            by_date.entry(date).or_default().add(slot, saved);
+            by_date.entry(date).or_default().add(slot, outcome);
         }
     }
     let days = Arc::new(
@@ -357,7 +370,6 @@ pub fn days(shared: &Shared, now: Timestamp) -> anyhow::Result<Arc<Vec<Day>>> {
             .into_iter()
             .map(|(date, totals)| Day {
                 date,
-                saved: totals.saved,
                 totals: totals.rounded(),
             })
             .collect::<Vec<_>>(),
@@ -554,11 +566,40 @@ mod tests {
             // Down to under the reserve: that part has no value to lose.
             slot(start + 1800, (105.0, 0.0), Some(0.20)),
         ];
-        let saved = saved(&slots, &BTreeMap::new(), None, Some((30.0, 5.0)));
+        let saved: Vec<f64> = outcomes(&slots, &BTreeMap::new(), None, Some((30.0, 5.0)))
+            .iter()
+            .map(|o| o.saved)
+            .collect();
         // 50 % of 30 kWh at €0.20.
         assert!((saved[0] - 3.0).abs() < 1e-9, "{saved:?}");
         assert!((saved[1] - 3.0).abs() < 1e-9, "{saved:?}");
         assert!(saved.iter().sum::<f64>().abs() < 1e-9, "{saved:?}");
+    }
+
+    #[test]
+    fn the_cost_is_what_was_bought_less_what_was_sold() {
+        use dess_core::tariff::Schedule;
+        let from = jiff::civil::date(2020, 1, 1);
+        let euros = |value| Schedule::new("test", [(from, EurPerKwh(value))]).unwrap();
+        let tariff = Tariff {
+            vat: Schedule::new("vat", [(from, 0.0)]).unwrap(),
+            energy_tax: euros(0.10),
+            markup_buy: euros(0.0),
+            markup_sell: euros(0.0),
+            net_metering_until: None,
+            vat_on_export: false,
+            time_zone: jiff::tz::TimeZone::UTC,
+        };
+        let mut slot = slot(1_790_000_100, (50.0, 50.0), None);
+        slot.flows.import = WattHours(2000.0);
+        slot.flows.export = WattHours(500.0);
+        slot.flows.load = WattHours(3000.0);
+        let spot = BTreeMap::from([(slot.flows.slot, EurPerKwh(0.20))]);
+        let outcome = outcomes(&[slot], &spot, Some(&tariff), None)[0];
+        // 2 kWh at €0.30, less 0.5 kWh at €0.20.
+        assert!((outcome.cost - 0.50).abs() < 1e-9, "{outcome:?}");
+        // Without the battery: 3 kWh at €0.30.
+        assert!((outcome.saved - 0.40).abs() < 1e-9, "{outcome:?}");
     }
 
     #[test]
@@ -568,7 +609,10 @@ mod tests {
             slot(start, (90.0, 90.0), Some(0.20)),
             slot(start + 9000, (10.0, 10.0), Some(0.20)),
         ];
-        let saved = saved(&slots, &BTreeMap::new(), None, Some((30.0, 5.0)));
+        let saved: Vec<f64> = outcomes(&slots, &BTreeMap::new(), None, Some((30.0, 5.0)))
+            .iter()
+            .map(|o| o.saved)
+            .collect();
         assert!(saved.iter().all(|s| s.abs() < 1e-9), "{saved:?}");
     }
 

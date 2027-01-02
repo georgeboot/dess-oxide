@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.31.1
+
+- **See what your electricity costs.** The month's amount on the page is now
+  the electricity cost, with the battery's benefit below it; "Result" was easily
+  taken for the cost. The history shows both, per day and per month. Standing
+  charges, network fees and tax credits aren't included.
+- The values in the chart show only while you point at it. They used to stay
+  at the current moment and cover part of the chart.
+
 ## 0.31.0
 
 - **See where your power comes from and where it goes.** At the top, bands

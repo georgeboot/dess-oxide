@@ -54,7 +54,7 @@ $('now-chart').setAttribute('aria-label', t('plan_title'));
 
 let state = null, timeline = null, days = null, system = null;
 let offline = false;
-let range = 'day', end = null, metric = 'saved', parents = [];
+let range = 'day', end = null, metric = 'cost', parents = [];
 let quarters = null; // the day or 24 hours shown in the history
 
 const ICONS = {
@@ -65,7 +65,8 @@ const ICONS = {
   outage: '<path d="M8 3v5m8-5v5M5 8h14v2a7 7 0 0 1-14 0ZM12 17v5"/>',
 };
 const MODES = ['hold', 'charge', 'discharge', 'self_consumption'];
-const METRICS = { saved: 'ok', house: 'house', pv: 'solar', import: 'in', export: 'in' };
+const METRICS = { cost: 'in', saved: 'ok', house: 'house', pv: 'solar', import: 'in', export: 'in' };
+const MONEY = ['cost', 'saved'];
 const RANGE_DAYS = { week: 7, month: 30 };
 
 const get = async path => {
@@ -162,18 +163,21 @@ function readable(svg, read, count, first, { pick, show, open, label }) {
   detail.textContent = label || '';
   svg.setAttribute('aria-valuemin', 0);
   svg.setAttribute('aria-valuemax', count - 1);
-  const set = i => {
+  const set = (i, pointing = true) => {
     i = Math.max(0, Math.min(count - 1, i));
-    if (svg.reading === i) return;
+    if (svg.reading === i && svg.pointing === pointing) return;
     svg.reading = i;
-    const text = show(i);
+    svg.pointing = pointing;
+    const text = show(i, pointing);
     if (value.innerHTML !== text) value.innerHTML = text;
     svg.setAttribute('aria-valuenow', i);
     svg.setAttribute('aria-valuetext', value.textContent);
   };
-  const initial = svg.reading ?? first;
+  // Without a button that acts on the reading, it ends when you stop pointing.
+  const rest = open ? null : () => set(first, false);
+  const reading = svg.pointing || open ? svg.reading : null;
   svg.reading = null;
-  set(initial);
+  set(reading ?? first, reading != null);
   detail.onclick = open ? () => open(svg.reading) : null;
   svg.style.cursor = open ? 'pointer' : 'crosshair';
   svg.onpointerdown = e => {
@@ -182,9 +186,13 @@ function readable(svg, read, count, first, { pick, show, open, label }) {
   svg.onpointermove = e => {
     if (e.pointerType === 'mouse' || Math.abs(e.movementX) > Math.abs(e.movementY)) set(pick(e));
   };
-  svg.onpointerup = e => set(pick(e));
-  // Without a button that acts on the reading, it goes back to where it was.
-  svg.onpointerleave = e => { if (e.pointerType === 'mouse' && !open) set(first); };
+  svg.onpointerup = e => {
+    set(pick(e));
+    // A tap elsewhere ends the reading.
+    if (e.pointerType !== 'mouse') svg.focus({ preventScroll: true });
+  };
+  svg.onpointerleave = e => { if (e.pointerType === 'mouse') rest?.(); };
+  svg.onblur = rest;
   svg.onclick = open ? e => {
     if (e.pointerType === 'mouse' || (!e.pointerType && matchMedia('(hover: hover)').matches)) open(pick(e));
   } : null;
@@ -389,12 +397,13 @@ function drawQuarters(svg, read, slots, { now = 0, compare, shades = [] }) {
       if (i > 0 && time < slots[i].t && time - slots[i - 1].t - QUARTER < slots[i].t - time) return i - 1;
       return i;
     },
-    show(i) {
+    show(i, pointing) {
       const s = slots[i], does = action(s);
       cursor.setAttribute('x1', x(s.t + QUARTER / 2));
       cursor.setAttribute('x2', x(s.t + QUARTER / 2));
-      cursor.setAttribute('visibility', 'visible');
-      drawDots(s);
+      cursor.setAttribute('visibility', pointing ? 'visible' : 'hidden');
+      if (pointing) drawDots(s);
+      else dots.innerHTML = '';
       const source = now ? t(s.faded ? 'read_manual' : s.planned ? 'read_plan' : 'read_measured') + ' · ' : '';
       const doing = s.faded ? '' : does === 'idle' ? t(s.bypass ? 'key_bypass' : 'key_idle') : t(READ_KEY[does], { power: kw(s.battery) });
       const notes = [s.buy == null ? t('read_no_price') : s.estimated ? t('read_estimated') : '', doing].filter(Boolean);
@@ -516,9 +525,9 @@ function drawBars(svg, read, bars) {
   const every = Math.ceil((18 + 7 * Math.max(...bars.map(b => b.label.length))) / step);
   bars.forEach((b, i) => {
     const from = y(Math.max(b.value, 0)), to = y(Math.min(b.value, 0)), at = L + i * step;
-    out += `<rect class="b" x="${at + gap / 2}" y="${from}" width="${step - gap}" height="${Math.max(to - from, 1)}" rx="${Math.min(4, step / 4)}" fill="var(--${b.value < 0 ? 'loss' : METRICS[metric]})"/>`;
+    out += `<rect class="b" x="${at + gap / 2}" y="${from}" width="${step - gap}" height="${Math.max(to - from, 1)}" rx="${Math.min(4, step / 4)}" fill="var(--${b.value >= 0 ? METRICS[metric] : metric === 'cost' ? 'ok' : 'loss'})"/>`;
     const middle = at + step / 2;
-    const value = tickText(b.value, metric === 'saved' ? 2 : 1);
+    const value = tickText(b.value, MONEY.includes(metric) ? 2 : 1);
     if (step > value.length * 7.6) out += `<text class="pl" x="${middle}" y="${b.value < 0 ? to + 16 : from - 8}" text-anchor="middle">${value}</text>`;
     if ((bars.length - 1 - i) % every === 0) out += `<text x="${Math.min(middle, R - b.label.length * 3.8)}" y="${height - 6}" text-anchor="middle">${b.label}</text>`;
   });
@@ -530,7 +539,7 @@ function drawBars(svg, read, bars) {
     show(i) {
       rects.forEach((r, k) => r.setAttribute('stroke', k === i ? 'var(--ink)' : 'none'));
       const b = bars[i];
-      return `<b>${b.name}</b> <span>${metric === 'saved' ? eur(b.value) : kwh(b.value)}</span>`;
+      return `<b>${b.name}</b> <span>${MONEY.includes(metric) ? eur(b.value) : kwh(b.value)}</span>`;
     },
     label: t(range === 'all' ? 'open_month' : 'open_day'),
     open: i => bars[i].open(),
@@ -626,14 +635,15 @@ function drawNow() {
   $('plan-message').hidden = !!plan.length;
   if (!plan.length) $('plan-message').textContent = t(timeline ? 'plan_empty' : 'failed');
   if (!timeline) return;
-  const { cheapest_start: start, cheapest_hours: hours, month_saved } = timeline;
+  const { cheapest_start: start, cheapest_hours: hours, month_cost, month_saved } = timeline;
   $('cheap').hidden = !start || !plan.length;
   if (start) {
     $('cheap-label').textContent = t('fact_cheapest', { hours: hours.toLocaleString(LOCALE) });
     $('cheap-time').textContent = timeRange(start, start + hours * HOUR);
   }
   $('month-label').textContent = t('fact_month', { month: when(state.now, { month: 'long' }) });
-  $('month-value').textContent = eur(month_saved);
+  $('month-value').textContent = eur(month_cost);
+  $('month-saved').textContent = t('fact_saved', { amount: eur(month_saved) });
   if (!plan.length) return;
   drawSchedule(plan);
   const chart = $('now-chart');
@@ -847,12 +857,12 @@ function drawHistory() {
   $('tot').className = byDay ? 'day' : '';
   const focus = document.activeElement.dataset.metric;
   $('tot').innerHTML = Object.keys(METRICS).map(m => {
-    const text = `<span>${t('total_' + m)}</span><b>${m === 'saved' ? eur(totals[m]) : kwh(totals[m])}</b>`;
+    const text = `<span>${t('total_' + m)}</span><b>${MONEY.includes(m) ? eur(totals[m]) : kwh(totals[m])}</b>`;
     return byDay ? `<div>${text}</div>` : `<button data-metric="${m}" aria-pressed="${m === metric}">${text}</button>`;
   }).join('');
   if (focus) $('tot').querySelector('[data-metric="' + focus + '"]')?.focus({ preventScroll: true });
   const title = byDay ? t('day_title') : t(range === 'all' ? 'per_month' : 'per_day',
-    { what: t('total_' + metric), unit: metric === 'saved' ? '€' : 'kWh' });
+    { what: t('total_' + metric), unit: MONEY.includes(metric) ? '€' : 'kWh' });
   $('history-title').textContent = title;
   chart.setAttribute('aria-label', title);
   $('compare-label').hidden = !byDay || unit === 'eur';
@@ -1053,7 +1063,7 @@ $('expand-plan').onclick = e => {
 };
 $('month').onclick = () => {
   parents = [];
-  metric = 'saved';
+  metric = 'cost';
   range = 'calendar';
   end = monthStart(today());
 };

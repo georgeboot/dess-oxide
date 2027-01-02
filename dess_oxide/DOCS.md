@@ -76,15 +76,18 @@ on here.
 - **Shows** it all on the **dess-oxide** page in the sidebar:
   - **Now**: what the battery is doing and what comes next, where your power
     comes from and goes at this moment, the cheapest start for the
-    dishwasher, this month's result, and the prices and the plan per quarter
+    dishwasher, this month's electricity cost, and the prices and the plan per quarter
     hour. Choose **€** at the powers to see what each quarter hour costs or
     brings in on the grid. "Losses" are what the inverters use themselves
     and lose in conversion. Under
     **Options**, next to the control status: control the battery manually or
     prepare for a power cut;
   - **History**: the last 24 hours, 7 days, 30 days or everything, with
-    what the battery yielded. Click a day to see its quarter hours, next to
-    what was forecast. The result is what the electricity would have cost
+    what your electricity cost and what the battery saved. Click a day to
+    see its quarter hours, next to what was forecast. The electricity cost
+    is what you paid for grid electricity minus what you received for
+    exporting, without standing charges, network fees and tax credits: it
+    isn't your whole bill. The battery's benefit is what it would have cost
     without the battery, minus what it cost, plus the change in value of
     the energy stored (at the value the plan gave it);
   - **System**: whether everything works, the switch for control, how much
