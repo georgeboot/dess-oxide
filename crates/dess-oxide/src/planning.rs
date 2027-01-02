@@ -422,7 +422,10 @@ fn ac_from_dc(battery: &BatteryModel, dc_in: f64, dc_out: f64) -> (f64, f64) {
 /// cost without the battery: the same load and PV, netted per slot.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Money {
+    /// Bought less sold.
     pub actual: f64,
+    pub bought: f64,
+    pub sold: f64,
     pub without_battery: f64,
     /// Hours recorded (with prices).
     pub hours: f64,
@@ -439,6 +442,8 @@ pub fn money(flows: &[SlotFlows], spot: &BTreeMap<Slot, EurPerKwh>, tariff: &Tar
             continue;
         };
         let (buy, sell) = (prices.buy.0, prices.sell.0);
+        money.bought += kwh(f.import) * buy;
+        money.sold += kwh(f.export) * sell;
         money.actual += kwh(f.import) * buy - kwh(f.export) * sell;
         let net = kwh(f.load) - kwh(f.pv);
         money.without_battery += net.max(0.0) * buy - (-net).max(0.0) * sell;

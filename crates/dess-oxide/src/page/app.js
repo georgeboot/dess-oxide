@@ -67,6 +67,8 @@ const ICONS = {
 const MODES = ['hold', 'charge', 'discharge', 'self_consumption'];
 const METRICS = { cost: 'in', saved: 'ok', house: 'house', pv: 'solar', import: 'in', export: 'in' };
 const MONEY = ['cost', 'saved'];
+// What the cost is made of: bought less sold.
+const BILL = ['bought', 'sold'];
 const RANGE_DAYS = { week: 7, month: 30 };
 
 const get = async path => {
@@ -778,7 +780,7 @@ async function loadHistory() {
   if ($('history').period !== key) {
     $('history').period = key;
     $('history-chart').reading = null;
-    $('history-plot').hidden = $('tot').hidden = $('how').hidden = true;
+    $('history-plot').hidden = $('tot').hidden = $('bill').hidden = $('how').hidden = true;
     $('history-message').hidden = false;
     $('history-message').textContent = t('hero_loading');
   }
@@ -810,6 +812,7 @@ function drawPeriod() {
   } else if (range === 'calendar') {
     from = monthStart(last);
     label = monthText(last);
+    if (first > from && monthStart(first) === from) label += ` (${t('month_from', { date: shortDate(first) })})`;
   } else {
     from = addDays(last, 1 - RANGE_DAYS[range]);
     label = `${shortDate(from)} – ${shortDate(last)}`;
@@ -845,11 +848,11 @@ function drawHistory() {
       const from = addDays(last, 1 - RANGE_DAYS[range]);
       shown = days.filter(d => d.date >= from && d.date <= last);
     }
-    totals = Object.fromEntries(Object.keys(METRICS).map(m => [m, shown.reduce((sum, d) => sum + d[m], 0)]));
+    totals = Object.fromEntries([...Object.keys(METRICS), ...BILL].map(m => [m, shown.reduce((sum, d) => sum + d[m], 0)]));
   }
   const empty = historyError || !(byDay ? quarters?.slots.length : shown.length);
   $('history-message').hidden = !empty;
-  $('history-plot').hidden = $('tot').hidden = $('how').hidden = empty;
+  $('history-plot').hidden = $('tot').hidden = $('bill').hidden = $('how').hidden = empty;
   if (empty) {
     $('history-message').textContent = t(historyError ? 'failed' : 'history_empty');
     return;
@@ -861,6 +864,7 @@ function drawHistory() {
     return byDay ? `<div>${text}</div>` : `<button data-metric="${m}" aria-pressed="${m === metric}">${text}</button>`;
   }).join('');
   if (focus) $('tot').querySelector('[data-metric="' + focus + '"]')?.focus({ preventScroll: true });
+  $('bill').innerHTML = BILL.map(m => `<span>${t('total_' + m)} <b>${eur(totals[m])}</b></span>`).join('');
   const title = byDay ? t('day_title') : t(range === 'all' ? 'per_month' : 'per_day',
     { what: t('total_' + metric), unit: MONEY.includes(metric) ? '€' : 'kWh' });
   $('history-title').textContent = title;
@@ -875,8 +879,11 @@ function drawHistory() {
     const months = {};
     for (const d of shown) (months[monthStart(d.date)] ??= []).push(d);
     return drawBars(chart, read, Object.entries(months).map(([month, list]) => ({
-      label: dateText(month, { month: 'short', ...(month.endsWith('-01-01') ? { year: '2-digit' } : {}) }),
-      name: monthText(month),
+      // The first month, when the recording began partway. There's no room
+      // for the dates on a phone; the box below has them too.
+      label: list[0] === shown[0] && list[0].date > month && list.length > 1 && chart.clientWidth >= 600 ? `${+list[0].date.slice(8)}–${shortDate(list.at(-1).date)}`
+        : dateText(month, { month: 'short', ...(month.endsWith('-01-01') ? { year: '2-digit' } : {}) }),
+      name: monthText(month) + (list[0] === shown[0] && list[0].date > month ? ` (${t('month_from', { date: shortDate(list[0].date) })})` : ''),
       value: list.reduce((sum, d) => sum + d[metric], 0),
       open: () => show('calendar', month, true),
     })));

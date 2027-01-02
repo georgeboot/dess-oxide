@@ -124,7 +124,7 @@ prices:
   area: NL
 tariff:                     # each component takes effect on its date
   vat: [{from: "2023-01-01", value: 0.21}]
-  energy_tax: [{from: "2026-01-01", value: 0.09161}]
+  energy_tax: [{from: "2026-01-01", value: 0.09161}, {from: "2027-01-01", value: 0.08802}]
   markup_buy: [{from: "2025-01-01", value: 0.02}]
   markup_sell: [{from: "2025-01-01", value: 0.02}]
   net_metering_until: "2026-12-31"

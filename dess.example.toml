@@ -37,7 +37,7 @@ area = "NL"
 # Each component changes on the given dates; the latest one on or before a day applies.
 [tariff]
 vat = [{ from = "2023-01-01", value = 0.21 }]
-energy_tax = [{ from = "2025-01-01", value = 0.10154 }, { from = "2026-01-01", value = 0.09161 }]
+energy_tax = [{ from = "2025-01-01", value = 0.10154 }, { from = "2026-01-01", value = 0.09161 }, { from = "2027-01-01", value = 0.08802 }]
 markup_buy = [{ from = "2025-12-14", value = 0.01504 }]
 markup_sell = [{ from = "2025-12-14", value = 0.01504 }]
 net_metering_until = "2026-12-31"

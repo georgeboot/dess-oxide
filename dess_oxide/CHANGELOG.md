@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.31.2
+
+- The history shows what you bought and what you sold next to the
+  electricity cost, which is the one minus the other. The explanation is
+  shorter.
+- A first month that was only partly recorded says so, such as "27–30 Sep".
+- New installations have the energy tax for 2027. **If yours was installed
+  before, add it yourself** under `tariff` → `energy_tax`: from `2027-01-01`,
+  value `0.08802`.
+
 ## 0.31.1
 
 - **See what your electricity costs.** The month's amount on the page is now

@@ -209,8 +209,10 @@ struct MeasuredSlot {
 
 #[derive(Debug, Default, Clone, Copy, Serialize)]
 struct Totals {
-    /// What the grid cost, less what it paid: without standing charges.
+    /// Bought less sold; set by `rounded`.
     cost: f64,
+    bought: f64,
+    sold: f64,
     saved: f64,
     house: f64,
     pv: f64,
@@ -220,7 +222,8 @@ struct Totals {
 
 impl Totals {
     fn add(&mut self, slot: &RecordedSlot, result: Outcome) {
-        self.cost += result.cost;
+        self.bought += result.bought;
+        self.sold += result.sold;
         self.saved += result.saved;
         self.house += slot.flows.load.0 / 1000.0;
         self.pv += slot.flows.pv.0 / 1000.0;
@@ -230,7 +233,10 @@ impl Totals {
 
     fn rounded(self) -> Self {
         Self {
-            cost: round(self.cost, 2),
+            // From the rounded amounts, so what's shown adds up.
+            cost: round(round(self.bought, 2) - round(self.sold, 2), 2),
+            bought: round(self.bought, 2),
+            sold: round(self.sold, 2),
             saved: round(self.saved, 2),
             house: round(self.house, 2),
             pv: round(self.pv, 2),
@@ -291,14 +297,15 @@ fn stock(shared: &Shared) -> Option<(f64, f64)> {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 struct Outcome {
-    cost: f64,
+    bought: f64,
+    sold: f64,
     saved: f64,
 }
 
-/// What the grid cost in each slot, and what the battery saved against
-/// having none: the difference in what the grid cost, plus the change in what the stored energy is
-/// worth. Without the latter a day of charging for tomorrow looks like a
-/// loss. It's worth what the plan in effect put on it.
+/// What was bought and sold in each slot, and what the battery saved against
+/// having none: the difference in what the grid cost, plus the change in what
+/// the stored energy is worth. Without the latter a day of charging for
+/// tomorrow looks like a loss. It's worth what the plan in effect put on it.
 fn outcomes(
     slots: &[RecordedSlot],
     spot: &BTreeMap<Slot, EurPerKwh>,
@@ -329,7 +336,8 @@ fn outcomes(
                 .map(|tariff| crate::planning::money(&[slot.flows], spot, tariff))
                 .unwrap_or_default();
             Outcome {
-                cost: money.actual,
+                bought: money.bought,
+                sold: money.sold,
                 saved: money.without_battery - money.actual + change,
             }
         })
@@ -597,7 +605,8 @@ mod tests {
         let spot = BTreeMap::from([(slot.flows.slot, EurPerKwh(0.20))]);
         let outcome = outcomes(&[slot], &spot, Some(&tariff), None)[0];
         // 2 kWh at €0.30, less 0.5 kWh at €0.20.
-        assert!((outcome.cost - 0.50).abs() < 1e-9, "{outcome:?}");
+        assert!((outcome.bought - 0.60).abs() < 1e-9, "{outcome:?}");
+        assert!((outcome.sold - 0.10).abs() < 1e-9, "{outcome:?}");
         // Without the battery: 3 kWh at €0.30.
         assert!((outcome.saved - 0.40).abs() < 1e-9, "{outcome:?}");
     }
