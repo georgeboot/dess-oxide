@@ -74,9 +74,12 @@ on here.
   hours before the window until its end, so the Victron keeps it even if
   dess-oxide stops. The original minimum is restored afterwards.
 - **Shows** it all on the **dess-oxide** page in the sidebar:
-  - **Now**: what the battery is doing and what comes next, the cheapest
-    start for the dishwasher, this month's result, and the prices and the
-    plan per quarter hour. Under
+  - **Now**: what the battery is doing and what comes next, where your power
+    comes from and goes at this moment, the cheapest start for the
+    dishwasher, this month's result, and the prices and the plan per quarter
+    hour. Choose **€** at the powers to see what each quarter hour costs or
+    brings in on the grid. "Losses" are what the inverters use themselves
+    and lose in conversion. Under
     **Options**, next to the control status: control the battery manually or
     prepare for a power cut;
   - **History**: the last 24 hours, 7 days, 30 days or everything, with

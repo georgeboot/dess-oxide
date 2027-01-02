@@ -34,6 +34,7 @@
         <div class="gauge" aria-hidden="true"><div></div></div>
         <p id="usable"></p>
       </div>
+      <svg id="now-flow" role="img"></svg>
       <dl id="flow"></dl>
     </section>
     <section id="control" hidden>
@@ -71,12 +72,15 @@
   <p class="note" id="plan-message" hidden></p>
   <div id="plan" hidden>
     <section>
-      <div class="head">
-        <h2 data-t="plan_title"></h2>
-        <label class="chk push"><input type="checkbox" id="power"><span data-t="power_toggle"></span></label>
-      </div>
+      <div class="head"><h2 data-t="plan_title"></h2></div>
       <div class="key" id="now-key"></div>
-      <svg class="c" id="now-chart" tabindex="0" role="slider"></svg>
+      <div class="plot">
+        <svg class="c" id="now-chart" tabindex="0" role="slider"></svg>
+        <div class="power-head">
+          <div class="head"><h3></h3><div class="seg push"><button data-unit="kw">kW</button><button data-unit="eur" data-label="unit_eur">€</button></div></div>
+          <div class="key"></div>
+        </div>
+      </div>
       <div class="read" id="now-read"></div>
     </section>
     <section class="schedule">
@@ -105,8 +109,13 @@
       <h2 id="history-title"></h2>
       <label class="chk push" id="compare-label"><input type="checkbox" id="compare"><span data-t="compare_toggle"></span></label>
     </div>
-    <div class="key" id="history-key"></div>
-    <svg class="c" id="history-chart" tabindex="0" role="slider"></svg>
+    <div class="plot">
+      <svg class="c" id="history-chart" tabindex="0" role="slider"></svg>
+      <div class="power-head" id="history-power">
+        <div class="head"><h3></h3><div class="seg push"><button data-unit="kw">kW</button><button data-unit="eur" data-label="unit_eur">€</button></div></div>
+        <div class="key"></div>
+      </div>
+    </div>
     <div class="read" id="history-read"></div>
   </section>
 </main>

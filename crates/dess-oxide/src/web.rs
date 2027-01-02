@@ -369,8 +369,9 @@ mod tests {
             .chain(named(PAGE, "data-label=\""))
             // Keys put together from a prefix end in an underscore.
             .chain(
-                named(SCRIPT, " t('")
+                [" t('", "{t('", "(t('"]
                     .into_iter()
+                    .flat_map(|call| named(SCRIPT, call))
                     .filter(|k| !k.ends_with('_')),
             )
         {

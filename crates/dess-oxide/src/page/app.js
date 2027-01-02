@@ -65,7 +65,7 @@ const ICONS = {
   outage: '<path d="M8 3v5m8-5v5M5 8h14v2a7 7 0 0 1-14 0ZM12 17v5"/>',
 };
 const MODES = ['hold', 'charge', 'discharge', 'self_consumption'];
-const METRICS = { saved: 'ok', house: 'house', pv: 'sun', import: 'mut', export: 'mut' };
+const METRICS = { saved: 'ok', house: 'house', pv: 'solar', import: 'in', export: 'in' };
 const RANGE_DAYS = { week: 7, month: 30 };
 
 const get = async path => {
@@ -112,9 +112,34 @@ const worth = s => {
 
 const swatch = (color, key) => `<span><i style="background:var(--${color})"></i>${t(key)}</span>`;
 const actionKey = () => swatch('solar', 'key_store') + swatch('in', 'key_buy') + swatch('own', 'key_own') + swatch('out', 'key_export') + swatch('idle', 'key_idle');
-const powerKey = () => swatch('house', 'key_house') + swatch('sun', 'key_solar') + swatch('mut', 'key_grid');
 const separatePrice = s => s.buy != null && s.sell != null && Math.abs(s.buy - s.sell) > 0.0005;
-const sellKey = slots => slots.some(separatePrice) ? swatch('ink', 'key_sell') : '';
+// Where power comes from and where it goes: [name, colour, kW]. What's left
+// over is the inverters' own use and their losses. Recorded quarters have
+// both directions of the grid, as both can occur in one.
+const trade = s => [s.import ?? Math.max(0, s.grid), s.export ?? Math.max(0, -s.grid)];
+function flowsOf(s) {
+  const [bought, sold] = trade(s);
+  const from = [['solar', 'solar', Math.max(0, s.pv)], ['battery', 'own', Math.max(0, -s.battery)], ['grid', 'in', bought]];
+  const to = [['house', 'house', Math.max(0, s.house)], ['battery', 'own', Math.max(0, s.battery)], ['grid', 'in', sold]];
+  const sum = side => side.reduce((total, [, , power]) => total + power, 0);
+  to.push(['loss', 'idle', Math.max(0, sum(from) - sum(to))]);
+  return { from, to };
+}
+const endName = name => t('end_' + name);
+// What the grid's part of a quarter hour costs and brings in, €. At a
+// negative price buying brings money in and selling costs it.
+function money(s) {
+  if (s.buy == null || s.sell == null) return null;
+  const [bought, sold] = trade(s);
+  const amounts = [bought * s.buy / 4, -sold * s.sell / 4];
+  return {
+    paid: amounts.reduce((sum, v) => sum + Math.max(0, v), 0),
+    received: amounts.reduce((sum, v) => sum + Math.max(0, -v), 0),
+  };
+}
+
+const lineKey = (key, style = '') => `<span><svg width="18" height="8" aria-hidden="true"><path d="M0 4h18" stroke="var(--ink)" stroke-width="2" ${style}/></svg>${t(key)}</span>`;
+const priceKey = slots => `<span>${t('key_height')}</span>` + (slots.some(separatePrice) ? lineKey('key_sell') : '');
 
 // About `count` round values within [low, high].
 const ticks = (low, high, count) => {
@@ -172,17 +197,22 @@ function readable(svg, read, count, first, { pick, show, open, label }) {
   };
 }
 
-// Quarter hours: the price as bars in the colour of what the battery does,
-// its charge below, and the powers when asked. `shades` are [from, to, label].
-function drawQuarters(svg, read, slots, { now = 0, power, compare, shades = [] }) {
+// Quarter hours. For the plan: the price as bars in the colour of what the
+// battery does, its charge, and then the powers; for the history the powers
+// first and the prices as lines. `head` is the powers' heading, laid over the
+// room left for it. `shades` are [from, to, label].
+let unit = 'kw';
+function drawQuarters(svg, read, slots, { now = 0, compare, shades = [] }) {
   const width = svg.clientWidth;
   if (!width) return;
   const small = width < 600, L = 46, R = width - 4;
   const first = slots[0].t, last = slots.at(-1).t + QUARTER;
   const x = time => L + (time - first) / (last - first) * (R - L);
   const barWidth = x(first + QUARTER) - L;
-  const priceHeight = small ? 114 : 150, socHeight = small ? 62 : 76, powerHeight = small ? 108 : 130, gap = 34, top = 22;
-  let y = top, out = '';
+  const head = svg.parentElement.querySelector('.power-head'), powerFirst = !now;
+  const priceHeight = powerFirst ? (small ? 80 : 96) : small ? 114 : 150, socHeight = small ? 62 : 76, powerHeight = small ? 180 : 220, gap = 34;
+  drawPowerHead(head, slots, compare);
+  let top = 22, y = top, out = '';
   const grid = (at, text) =>
     `<line x1="${L}" x2="${R}" y1="${at}" y2="${at}" stroke="var(--line)"/><text x="${L - 8}" y="${at + 4}" text-anchor="end">${text}</text>`;
   const title = (at, key) => `<text class="pl" x="${L}" y="${at}">${t(key)}</text>`;
@@ -203,25 +233,80 @@ function drawQuarters(svg, read, slots, { now = 0, power, compare, shades = [] }
     return `<path d="${d}" fill="none" stroke-linejoin="round" ${style}/>`;
   };
 
+  // Above the line where power comes from, below it where it goes; or what the
+  // grid costs and brings in.
+  const drawPower = () => {
+    head.style.top = y + 'px';
+    y += head.offsetHeight + 8;
+    const from = y, euros = unit === 'eur';
+    const sides = slots.map(s => {
+      if (s.faded) return [[], []];
+      if (!euros) { const { from, to } = flowsOf(s); return [from, to]; }
+      const m = money(s);
+      return m ? [[['paid', 'in', m.paid]], [['received', 'ok', m.received]]] : [[], []];
+    });
+    const sum = side => side.reduce((total, [, , v]) => total + v, 0);
+    const forecasts = compare && !euros;
+    const extent = (side, key) => Math.max(euros ? 0.02 : 0.5, ...sides.map(pair => sum(pair[side])), ...(forecasts ? slots.map(s => s[key] ?? 0) : []));
+    const up = extent(0, 'pv_forecast'), down = extent(1, 'house_forecast');
+    const zero = y + powerHeight * up / (up + down), powerY = v => zero - v / (up + down) * powerHeight;
+    const scale = ticks(0, Math.max(up, down), 2);
+    for (const v of scale.values) {
+      if (v > 0 && v <= up) out += grid(powerY(v), num(v, scale.digits));
+      if (v > 0 && v <= down) out += grid(powerY(-v), num(v, scale.digits));
+    }
+    sides.forEach((pair, i) => pair.forEach((side, below) => {
+      let at = 0;
+      for (const [, color, v] of side) {
+        const size = v / (up + down) * powerHeight;
+        if (size < 0.4) continue;
+        out += `<rect x="${x(slots[i].t)}" y="${below ? zero + at : zero - at - size}" width="${Math.max(barWidth - between, 0.8)}" height="${size}" fill="var(--${color})" opacity="${slots[i].planned ? 0.55 : 1}"/>`;
+        at += size;
+      }
+    }));
+    if (forecasts) for (const [key, side] of [['pv_forecast', 1], ['house_forecast', -1]])
+      out += path(s => s[key] == null ? null : side * s[key], powerY, 'stroke="var(--ink)" stroke-width="1.5" stroke-dasharray="4 3"');
+    out += `<line x1="${L}" x2="${R}" y1="${zero}" y2="${zero}" stroke="var(--ink)"/><text x="${L - 8}" y="${zero + 4}" text-anchor="end">0</text>`;
+    y += powerHeight;
+    if (!euros) out += [[from + 10, 'side_from'], [y - 1, 'side_to']].map(([at, key]) =>
+      `<text class="pl" x="${L - 6}" y="${at}" text-anchor="end">${t(key)}</text>`).join('');
+  };
+  const between = barWidth > 4 ? 1.2 : barWidth > 2.4 ? 0.5 : 0;
+  if (powerFirst) {
+    top = y = 0;
+    drawPower();
+    top = head.offsetHeight + 8;
+    y += gap;
+  }
+
   const prices = slots.flatMap(s => [s.buy, s.sell]).filter(v => v != null);
   const high = Math.max(0.1, ...prices) * 1.04, low = Math.min(0, ...prices) * 1.04;
-  const priceY = v => y + priceHeight - (v - low) / (high - low) * priceHeight;
+  const priceTop = y;
+  const priceY = v => priceTop + priceHeight - (v - low) / (high - low) * priceHeight;
   // "now" near the left edge would run into the unit.
   const unitRight = now >= first && x(now) - L < 100;
-  out += `<text class="pl" x="${unitRight ? R : L}" y="12" text-anchor="${unitRight ? 'end' : 'start'}">${t('chart_price')}</text>`;
+  out += `<text class="pl" x="${unitRight ? R : L}" y="${y - 10}" text-anchor="${unitRight ? 'end' : 'start'}">${t('chart_price')}</text>`;
+  const lines = [[s => s.buy, 'stroke="var(--ink)" stroke-width="2"', 'key_price'], [s => s.sell, 'stroke="var(--ink)" stroke-width="1.5" stroke-dasharray="3 2"', 'key_sell']];
+  if (powerFirst && slots.some(separatePrice)) {
+    let at = L + 12 + t('chart_price').length * 7.5;
+    for (const [, style, key] of lines) {
+      out += `<path d="M${at} ${y - 14}h18" ${style}/><text x="${at + 23}" y="${y - 10}">${t(key)}</text>`;
+      at += 38 + t(key).length * 7;
+    }
+  }
   const scale = ticks(low, high, 4);
   for (const v of scale.values) out += grid(priceY(v), tickText(v, scale.digits));
-  const between = barWidth > 4 ? 1.2 : barWidth > 2.4 ? 0.5 : 0;
   // During a manual override there is a price, but no applicable plan.
   if (slots.some(s => s.faded)) out += `<defs><pattern id="manual-price" width="5" height="5" patternUnits="userSpaceOnUse">
     <path d="M0 5L5 0" stroke="var(--mut)" stroke-width="2"/></pattern></defs>`;
-  for (const s of slots) {
+  if (powerFirst) out += path(lines[0][0], priceY, lines[0][1], true);
+  else for (const s of slots) {
     if (s.buy == null) continue;
     const from = priceY(Math.max(s.buy, 0)), to = priceY(Math.min(s.buy, 0));
     const fill = s.faded ? 'url(#manual-price)' : `var(--${action(s)})`;
     out += `<rect x="${x(s.t)}" y="${from}" width="${Math.max(barWidth - between, 0.8)}" height="${Math.max(to - from, 1)}" fill="${fill}" opacity="${s.estimated ? 0.45 : 1}"/>`;
   }
-  if (slots.some(separatePrice)) out += path(s => s.sell, priceY, 'stroke="var(--ink)" stroke-width="1.5"', true);
+  if (slots.some(separatePrice)) out += path(s => s.sell, priceY, powerFirst ? lines[1][1] : 'stroke="var(--ink)" stroke-width="1.5"', true);
   const estimated = slots.find(s => s.estimated);
   if (estimated) {
     const at = x(estimated.t);
@@ -229,7 +314,8 @@ function drawQuarters(svg, read, slots, { now = 0, power, compare, shades = [] }
   }
   y += priceHeight + gap;
 
-  const socY = v => y + socHeight - v / 100 * socHeight;
+  const socTop = y;
+  const socY = v => socTop + socHeight - v / 100 * socHeight;
   out += title(y - 10, 'chart_battery') + grid(socY(0), '0') + grid(socY(100), '100%');
   // One area per run of slots with a known charge.
   let run = [];
@@ -248,19 +334,9 @@ function drawQuarters(svg, read, slots, { now = 0, power, compare, shades = [] }
   area();
   y += socHeight;
 
-  if (power) {
-    y += gap;
-    const values = slots.flatMap(s => [s.house, s.pv, s.grid, ...(compare ? [s.house_forecast, s.pv_forecast] : [])]).filter(v => v != null);
-    const top = Math.max(1, ...values), bottom = Math.min(0, ...values);
-    const powerY = v => y + powerHeight - (v - bottom) / (top - bottom) * powerHeight;
-    const scale = ticks(bottom, top, 4);
-    out += `<text class="pl" x="${L}" y="${y - 10}">${t('chart_power')}</text>`;
-    for (const v of scale.values) out += grid(powerY(v), tickText(v, scale.digits));
-    const line = (key, color, dashed) => path(s => s.faded ? null : s[key], powerY,
-      `stroke="var(--${color})" stroke-width="2" ${dashed ? 'stroke-dasharray="4 4" opacity=".95"' : ''}`);
-    out += line('grid', 'mut') + line('pv', 'sun') + line('house', 'house');
-    if (compare) out += line('pv_forecast', 'sun', true) + line('house_forecast', 'house', true);
-    y += powerHeight;
+  if (!powerFirst) {
+    y += 14;
+    drawPower();
   }
 
   const perLabel = (last - first) / HOUR / ((R - L) / 46);
@@ -282,6 +358,26 @@ function drawQuarters(svg, read, slots, { now = 0, power, compare, shades = [] }
   svg.innerHTML = out + `<line class="cur" y1="${top}" y2="${y}" stroke="var(--ink)" stroke-dasharray="3 3" visibility="hidden"/>`;
   // The labels go over the lines that cross them.
   svg.append(...svg.querySelectorAll('.pl'));
+  svg.insertAdjacentHTML('beforeend', '<g class="dots"></g>');
+  const dots = svg.querySelector('.dots');
+  // The values at the cursor, next to their points.
+  const drawDots = s => {
+    const values = [];
+    if (s.buy != null) values.push([priceY(s.buy), eur(s.buy, 3)]);
+    if (separatePrice(s)) values.push([priceY(s.sell), eur(s.sell, 3)]);
+    if (values.length === 2) {
+      // Labels of prices that are close stay apart.
+      const apart = values[1][0] - values[0][0], push = Math.max(0, 21 - Math.abs(apart)) / 2, down = apart < 0 ? -1 : 1;
+      values[0][2] = values[0][0] - push * down;
+      values[1][2] = values[1][0] + push * down;
+    }
+    if (!s.faded && s.soc != null) values.push([socY(s.soc), percent(s.soc)]);
+    const at = x(s.t + QUARTER / 2), left = at > R - 78;
+    dots.innerHTML = values.map(([dot, text, label = dot]) => {
+      const wide = text.length * 7.5 + 10, from = left ? at - 9 - wide : at + 9;
+      return `<circle cx="${at}" cy="${dot}" r="4.5" fill="var(--ink)" stroke="var(--bg)" stroke-width="2"/><rect x="${from}" y="${label - 10}" width="${wide}" height="20" rx="5" fill="var(--bg)" stroke="var(--line)"/><text class="v" x="${from + wide / 2}" y="${label + 4.5}" text-anchor="middle">${text}</text>`;
+    }).join('');
+  };
 
   const cursor = svg.querySelector('.cur');
   const start = now ? slots.findIndex(s => s.t + QUARTER > now) : slots.length - 1;
@@ -298,22 +394,111 @@ function drawQuarters(svg, read, slots, { now = 0, power, compare, shades = [] }
       cursor.setAttribute('x1', x(s.t + QUARTER / 2));
       cursor.setAttribute('x2', x(s.t + QUARTER / 2));
       cursor.setAttribute('visibility', 'visible');
-      const price = s.buy == null ? t('read_no_price') : t('rate', { price: eur(s.buy, 3) });
-      const parts = [s.estimated ? t('read_forecast_price', { price }) : price];
-      if (separatePrice(s)) parts.push(t('read_sell', { price: eur(s.sell, 3) }));
-      if (!s.faded) {
-        parts.push(does === 'idle' ? t(s.bypass ? 'key_bypass' : 'key_idle') : t(READ_KEY[does], { power: kw(s.battery) }));
-        if (s.soc != null) parts.push(t(s.planned ? 'read_battery_end' : 'read_battery', { soc: num(s.soc, 0) }));
-        if (power) {
-          const pair = key => t('key_' + (key === 'pv' ? 'solar' : 'house')) + ' ' + kw(Math.max(0, s[key])) +
-            (compare && s[key + '_forecast'] != null ? ' ' + t('read_expected', { power: kw(s[key + '_forecast']) }) : '');
-          parts.push(pair('house'), pair('pv'), `${t(s.grid < 0 ? 'flow_to_grid' : 'flow_from_grid')} ${kw(s.grid)}`);
-        }
-      }
+      drawDots(s);
       const source = now ? t(s.faded ? 'read_manual' : s.planned ? 'read_plan' : 'read_measured') + ' · ' : '';
-      return `<b>${source}${dayClock(s.t)}–${clock(s.t + QUARTER)}</b> ` + parts.map(p => `<span>${p}</span>`).join(' ');
+      const doing = s.faded ? '' : does === 'idle' ? t(s.bypass ? 'key_bypass' : 'key_idle') : t(READ_KEY[does], { power: kw(s.battery) });
+      const notes = [s.buy == null ? t('read_no_price') : s.estimated ? t('read_estimated') : '', doing].filter(Boolean);
+      // The chart has these at the cursor; a screen reader gets them here.
+      const spoken = [s.buy != null && t('rate', { price: eur(s.buy, 3) }), separatePrice(s) && t('read_sell', { price: eur(s.sell, 3) }),
+        !s.faded && s.soc != null && t(s.planned ? 'read_battery_end' : 'read_battery', { soc: num(s.soc, 0) })].filter(Boolean);
+      return `<b>${source}${dayClock(s.t)}–${clock(s.t + QUARTER)}</b><p>${notes.join(' · ')}</p><p class="sr">${spoken.join(', ')}</p>${readPower(s, compare)}`;
     },
   });
+}
+
+// Every value keeps its place, so that it can be followed while moving.
+function readPower(s, compare) {
+  const cell = (name, value, more = '') => `<div${value ? '' : ' class="none"'}><dt>${name}</dt><dd>${value || '–'}${more}</dd></div>`;
+  const column = (title, cells) => `<div class="side"><b>${t(title)}</b><dl>${cells.join('')}</dl></div>`;
+  if (unit === 'eur') {
+    // At a negative price the money goes the other way than usual.
+    const amount = (power, rate, usual, other) => {
+      if (s.faded || rate == null) return cell('–', '');
+      const sum = power * rate / 4;
+      return cell(`${num(power / 4, 2)}\u00a0kWh`, `${eur(Math.abs(sum), 3)} ${lower(t(sum < 0 ? other : usual))}`);
+    };
+    const [bought, sold] = trade(s);
+    return column('flow_from_grid', [amount(bought, s.buy, 'side_paid', 'side_received')]) +
+      column('flow_to_grid', [amount(sold, s.sell, 'side_received', 'side_paid')]);
+  }
+  const { from, to } = flowsOf(s);
+  const expected = { solar: s.pv_forecast, house: s.house_forecast };
+  const cells = side => side.map(([name, , power]) => cell(endName(name), !s.faded && power >= 0.05 && kw(power),
+    compare && expected[name] != null ? `<small>${t('read_expected', { power: kw(expected[name]) })}</small>` : ''));
+  return column('side_from', cells(from)) + column('side_to', cells(to));
+}
+
+// The heading and legend of the powers, with the choice between kW and euros.
+function drawPowerHead(head, slots, compare) {
+  const euros = unit === 'eur';
+  head.querySelector('h3').textContent = t(euros ? 'money_title' : 'power_title');
+  for (const button of head.querySelectorAll('[data-unit]')) button.setAttribute('aria-pressed', button.dataset.unit === unit);
+  const total = key => slots.reduce((sum, s) => sum + (money(s)?.[key] ?? 0), 0);
+  const planned = slots.some(s => s.planned);
+  // Over recorded quarters alone, the sums say what the period cost.
+  const sum = key => planned ? '' : ` <b>${eur(total(key))}</b>`;
+  head.querySelector('.key').innerHTML = (euros
+    ? `<span><i style="background:var(--in)"></i>${t('side_paid')}${sum('paid')}</span><span><i style="background:var(--ok)"></i>${t('side_received')}${sum('received')}</span>`
+    : [['solar', 'solar'], ['own', 'battery'], ['in', 'grid'], ['house', 'house'], ['idle', 'loss']].map(([color, name]) => swatch(color, 'end_' + name)).join('')) +
+    (planned ? `<span><i class="planned"></i>${t('key_planned')}</span>` : '') +
+    (compare && !euros ? `<span>${t('key_forecast')}</span>` : '');
+}
+
+// The powers of this moment: sources left, destinations right, a band per
+// flow. Meters don't tell which source feeds what. As in action(), solar power
+// goes to the house first, then into the battery, then to the grid.
+function drawFlow(svg, live) {
+  const width = svg.clientWidth;
+  if (!width) return;
+  const { from, to } = flowsOf(live);
+  const visible = ([name, , power]) => power >= (name === 'loss' ? 0.1 : 0.05);
+  const sources = from.filter(visible), ends = to.filter(visible);
+  const left = Object.fromEntries(from.map(([name, , power]) => [name, power]));
+  const bands = [];
+  for (const end of ['house', 'battery', 'grid', 'loss']) {
+    let need = to.find(([name]) => name === end)[2];
+    for (const source of Object.keys(left)) {
+      if (source === end) continue;
+      const power = Math.min(left[source], need);
+      left[source] -= power;
+      need -= power;
+      if (power >= 0.02) bands.push({ source, end, power });
+    }
+  }
+  const L = width < 420 ? 74 : 100, R = width - L, SLOT = 42, GAP = 6;
+  const total = Math.max(0.001, sources.reduce((sum, s) => sum + s[2], 0));
+  const scale = Math.min(84, 34 + 24 * Math.log2(1 + total)) / total;
+  const size = list => list.reduce((sum, [, , power]) => sum + Math.max(SLOT, power * scale) + GAP, -GAP);
+  // Room for three a side, so that the page stays put when one comes or goes.
+  const height = Math.max(3 * SLOT + 2 * GAP, size(sources), size(ends));
+  const place = list => {
+    let y = (height - size(list)) / 2;
+    return Object.fromEntries(list.map(([name, color, power]) => {
+      const h = Math.max(3, power * scale), slot = Math.max(SLOT, h);
+      const node = { color, power, h, y: y + (slot - h) / 2, middle: y + slot / 2, used: 0 };
+      y += slot + GAP;
+      return [name, node];
+    }));
+  };
+  const a = place(sources), b = place(ends), middle = width / 2;
+  let out = '';
+  // From top to bottom on both sides, so that bands cross as little as possible.
+  const order = ends.map(([name]) => name);
+  for (const { source, end, power } of bands.sort((p, q) => order.indexOf(p.end) - order.indexOf(q.end))) {
+    const s = a[source], e = b[end];
+    if (!s || !e) continue;
+    const h = Math.max(1.5, power * scale), y1 = s.y + s.used, y2 = e.y + e.used;
+    s.used += power * scale;
+    e.used += power * scale;
+    out += `<path d="M${L + 10} ${y1}C${middle} ${y1} ${middle} ${y2} ${R - 10} ${y2}V${y2 + h}C${middle} ${y2 + h} ${middle} ${y1 + h} ${L + 10} ${y1 + h}Z" fill="var(--${s.color})" opacity=".4"/>`;
+  }
+  for (const [nodes, at, textAt, anchor] of [[a, L, L - 8, 'end'], [b, R - 10, R + 8, 'start']])
+    for (const [name, n] of Object.entries(nodes))
+      out += `<rect x="${at}" y="${n.y}" width="10" height="${n.h}" rx="2" fill="var(--${n.color})"/><text x="${textAt}" y="${n.middle - 4}" text-anchor="${anchor}">${endName(name)}</text><text class="v" x="${textAt}" y="${n.middle + 14}" text-anchor="${anchor}">${kw(n.power)}</text>`;
+  svg.setAttribute('height', height);
+  svg.innerHTML = out;
+  const list = side => side.map(([name, , power]) => `${endName(name)} ${kw(power)}`).join(', ');
+  svg.setAttribute('aria-label', `${t('side_from')}: ${list(sources)}. ${t('side_to')}: ${list(ends)}.`);
 }
 
 // A bar per day or month: {label, name, value, open}.
@@ -451,7 +636,7 @@ function drawNow() {
   $('month-value').textContent = eur(month_saved);
   if (!plan.length) return;
   drawSchedule(plan);
-  const chart = $('now-chart'), power = $('power').checked;
+  const chart = $('now-chart');
   const small = chart.clientWidth < 600, before = plan[0].t - (small ? 3 : 6) * HOUR;
   const until = addDays(date, 1);
   const slots = timeline.past.filter(s => s.t >= before).concat(plan.filter(s => !small || s === plan[0] || dateOf(s.t) <= until));
@@ -459,11 +644,11 @@ function drawNow() {
   if (chart.view !== signature) chart.reading = null;
   chart.view = signature;
   const estimate = slots.find(s => s.estimated);
-  $('now-key').innerHTML = actionKey() + sellKey(slots) + (power ? powerKey() : '') +
+  $('now-key').innerHTML = actionKey() + priceKey(slots) +
     (slots.some(s => s.faded) ? `<span><i class="striped"></i>${t('read_manual')}</span>` : '') +
     (estimate ? `<span>${t('chart_expected_price', { time: dayClock(estimate.t) })}</span>` : '');
   drawQuarters(chart, $('now-read'), slots, {
-    now: state.now, power,
+    now: state.now,
     shades: state.outage ? [[state.outage.start, state.outage.end, t('outage_planned')]] : [],
   });
 }
@@ -487,14 +672,12 @@ function drawStatus() {
   $('pct').textContent = soc == null ? '' : percent(soc);
   $('usable').textContent = state.usable == null ? '' : t('hero_usable', { energy: num(state.usable, 0) + ' kWh' });
   const flows = [];
-  if (live) {
-    flows.push([t('flow_house'), kw(live.house)], [t('flow_solar'), kw(Math.max(0, live.pv))]);
-    if (!cut()) flows.push([t(live.grid < 0 ? 'flow_to_grid' : 'flow_from_grid'), kw(live.grid)]);
-  }
   if (state.buy != null && !cut()) {
     flows.push([t('flow_price'), eur(state.buy)]);
     if (separatePrice(state)) flows.push([t('flow_sell_price'), eur(state.sell)]);
   }
+  $('now-flow').toggleAttribute('hidden', !live);
+  if (live) drawFlow($('now-flow'), live);
   $('flow').hidden = !flows.length;
   $('flow').innerHTML = flows.map(([name, value]) => `<div><dt>${name}</dt><dd>${value}</dd></div>`).join('');
 
@@ -672,11 +855,11 @@ function drawHistory() {
     { what: t('total_' + metric), unit: metric === 'saved' ? '€' : 'kWh' });
   $('history-title').textContent = title;
   chart.setAttribute('aria-label', title);
-  $('compare-label').hidden = $('history-key').hidden = !byDay;
+  $('compare-label').hidden = !byDay || unit === 'eur';
+  $('history-power').hidden = !byDay;
   if (byDay) {
     const slots = quarters.slots, compare = $('compare').checked;
-    $('history-key').innerHTML = actionKey() + sellKey(slots) + powerKey() + (compare ? `<span>${t('key_forecast')}</span>` : '');
-    return drawQuarters(chart, read, slots, { power: true, compare, shades: powerCuts(slots) });
+    return drawQuarters(chart, read, slots, { compare, shades: powerCuts(slots) });
   }
   if (range === 'all') {
     const months = {};
@@ -874,7 +1057,12 @@ $('month').onclick = () => {
   range = 'calendar';
   end = monthStart(today());
 };
-$('power').onchange = drawNow;
+for (const head of document.querySelectorAll('.power-head')) head.onclick = e => {
+  const chosen = e.target.closest('[data-unit]')?.dataset.unit;
+  if (!chosen || chosen === unit) return;
+  unit = chosen;
+  view() === 'now' ? drawNow() : drawHistory();
+};
 $('compare').onchange = drawHistory;
 // The rare interventions, behind "Options".
 for (const [id, icon] of [['manual', 'manual'], ['outage', 'outage']])

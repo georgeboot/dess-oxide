@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **See where your power comes from and where it goes.** At the top, bands
+  run from solar, battery and grid to the home, battery and grid. Below the
+  prices, and first in the history, each quarter hour shows its sources above
+  the line and its destinations below it. Solar power going to the grid while
+  the battery is idle used to show only as "idle".
+- **The same chart in euros:** what each quarter hour cost you on the grid and
+  what it brought in, with the day's totals in the history.
+- **Values at the cursor.** The prices and the charge level are next to their
+  points in the chart. The box below it is a table now, so values no longer
+  jump to another line.
 - **Unexpected sun goes into the battery, also during bypass.** Whether to
   be in bypass was settled for the whole quarter hour from the forecast. With
   more sun than expected, the surplus went to the grid even when storing it

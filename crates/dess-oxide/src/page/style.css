@@ -1,10 +1,11 @@
-/* Yellow, blue, green and orange always describe the battery. Teal is for a healthy
-   system or a positive result, red is reserved for a fault. */
+/* Yellow is solar power, blue the grid, green the battery and purple the home. What the
+   battery does has the colour of its source, orange when it exports as well. Teal is for
+   a healthy system or a positive result, red is reserved for a fault. */
 :root{color-scheme:light dark;
 --bg:light-dark(#fff,#11191f);--ink:light-dark(#132533,#eef4f7);--mut:light-dark(#506271,#acc0cd);
 --line:light-dark(#dce4e9,#344550);--soft:light-dark(#f2f6f8,#1b2832);
 --solar:light-dark(#d9a400,#ffd84d);--in:light-dark(#176cc7,#68adff);--own:light-dark(#00875f,#3cc191);--out:light-dark(#c75010,#ff924e);--idle:light-dark(#81919d,#8496a3);
---house:light-dark(#6444cb,#b5a2ff);--sun:light-dark(#b27600,#f7bc43);
+--house:light-dark(#6444cb,#b5a2ff);
 --bad:light-dark(#af2826,#ff9489);--ok:light-dark(#007564,#55d9bf);--loss:light-dark(#805872,#dca6ca)}
 :root[data-theme=light]{color-scheme:light}
 :root[data-theme=dark]{color-scheme:dark}
@@ -54,6 +55,9 @@ border-radius:17px 17px 0 0;background:color-mix(in srgb,var(--accent) 10%,var(-
 .gauge{width:100%;height:10px;border-radius:4px;background:color-mix(in srgb,var(--accent) 16%,var(--bg));margin:8px 0}
 .gauge div{width:var(--soc);height:100%;background:var(--accent);border-radius:inherit}
 #usable{font-weight:500}
+#now-flow{grid-column:1/-1;display:block;width:100%}
+#now-flow .v{fill:var(--ink);font-size:16px;font-weight:700}
+#now-flow text:not(.v){font-size:14px}
 #flow{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fit,minmax(116px,1fr));align-items:end;gap:14px 8px;margin:0;padding-top:16px;border-top:1px solid color-mix(in srgb,var(--accent) 22%,var(--bg))}
 dt{font-weight:500;font-size:15px;text-wrap:balance}
 dd{margin:0;font-weight:700;font-size:21px}
@@ -101,13 +105,34 @@ label.chk{display:flex;gap:8px;align-items:center;min-height:44px;font-weight:50
 .chk input{width:18px;height:18px;accent-color:var(--in);margin:0}
 .key{display:flex;flex-wrap:wrap;gap:4px 16px;color:var(--mut);font-size:14px;margin:4px 0 12px}
 .key i{margin-right:6px;vertical-align:-1px}
+.key svg{margin-right:6px}
+.planned{background:linear-gradient(90deg,var(--solar) 50%,var(--house) 50%);opacity:.5}
 .striped{background:repeating-linear-gradient(135deg,var(--mut) 0 2px,transparent 2px 4px)}
 svg.c{display:block;width:100%;touch-action:pan-y pinch-zoom}
+.plot{position:relative}
+.dots .v{fill:var(--ink);font-weight:650}
+.power-head{position:absolute;inset:0 0 auto;background:var(--bg)}
+.power-head .key{margin:2px 0 0}
+.power-head .key b{color:var(--ink)}
+h3{margin:0;font-size:17px;letter-spacing:-.01em}
+.power-head .seg{width:auto}
+.power-head .seg button{flex:none;min-width:52px;padding:0 12px}
 svg text{fill:var(--mut);font-size:13px}
 svg .pl{fill:var(--ink);font-weight:600;paint-order:stroke;stroke:var(--bg);stroke-width:4px}
 .read{padding:10px;margin-top:12px;background:var(--soft);border-radius:12px;font-size:14px}
 .read>div{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:center;gap:2px 12px;text-align:center}
 .read span{color:var(--mut)}
+.read p{width:100%;color:var(--mut);min-height:1.45em}
+.read .sr{position:absolute;width:1px;height:1px;min-height:0;overflow:hidden;clip-path:inset(50%)}
+.side{flex:1 1 0;max-width:230px;margin-top:8px;text-align:left}
+.side+.side{margin-left:12px}
+.side dl{margin:2px 0 0}
+.side dl>div{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 8px;padding:3px 0;border-top:1px solid var(--line)}
+.side dt,.side dd{font-size:14px}
+.side dd{text-align:right}
+.side dt{font-weight:400}
+.side .none dd{color:var(--mut);font-weight:400}
+.side small{display:block;font-weight:400;color:var(--mut)}
 .read .link:not([hidden]){display:block;margin:auto}
 .step .btn{font-size:22px;padding:0;min-height:44px}
 
@@ -212,7 +237,7 @@ h2{font-size:18px}
 #tot>:first-child{flex-direction:row;align-items:center;justify-content:space-between;gap:6px}
 #tot>*{font-size:14px;padding:9px 12px}
 #tot.day>div:not(:first-child){padding-block:4px}
-#history .push{margin-left:0}
+#history .push:not(.seg){margin-left:0}
 .m{grid-template-columns:7em 1fr 5em;gap:10px;font-size:15px}
 summary span,.plain span{font-size:14px;max-width:36vw}
 }
