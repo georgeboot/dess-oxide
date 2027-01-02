@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.31.0
 
 - **See where your power comes from and where it goes.** At the top, bands
   run from solar, battery and grid to the home, battery and grid. Below the
